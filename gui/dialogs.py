@@ -1934,6 +1934,9 @@ class SettingsDialog(ctk.CTkToplevel):
         self.var_shutdown = ctk.BooleanVar(value=config_store.get("shutdown_on_completion", False))
         ctk.CTkSwitch(body, text="Shut down computer when all downloads finish (with 30s safety warning)", variable=self.var_shutdown, progress_color="#ef4444", font=ctk.CTkFont(size=11)).pack(anchor="w", pady=4)
 
+        self.var_auto_update = ctk.BooleanVar(value=config_store.get("auto_check_updates", True))
+        ctk.CTkSwitch(body, text="Automatically check for FalconDM updates on startup", variable=self.var_auto_update, progress_color="#2563eb", font=ctk.CTkFont(size=11)).pack(anchor="w", pady=4)
+
         self.var_floating_dl = ctk.BooleanVar(value=config_store.get("show_floating_download_window", False))
         ctk.CTkSwitch(body, text="Open floating popup window when a download starts", variable=self.var_floating_dl, progress_color="#2563eb", font=ctk.CTkFont(size=11)).pack(anchor="w", pady=4)
 
@@ -2039,6 +2042,7 @@ class SettingsDialog(ctk.CTkToplevel):
         config_store.set("remember_last_download_dir", self.var_remember_dir.get())
         config_store.set("instant_media_download", self.var_instant_media.get())
         config_store.set("shutdown_on_completion", self.var_shutdown.get())
+        config_store.set("auto_check_updates", self.var_auto_update.get())
         config_store.set("default_threads", int(self.combo_threads.get()))
         config_store.set("max_concurrent_tasks", int(self.combo_concurr.get()))
         config_store.set("minimize_to_tray_on_close", self.var_tray.get())

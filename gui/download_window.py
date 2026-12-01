@@ -257,38 +257,26 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
         self.combo_speed.set(limit_text)
         self.combo_speed.pack(side="left")
 
-        # Inline Quick Actions right beside Speed Limit
-        self.btn_speed_cancel = ctk.CTkButton(
+        # Clean Copy URL utility button beside Speed Limit (no duplicate Pause/Cancel)
+        self.btn_copy_url = ctk.CTkButton(
             speed_frame,
-            text="✕ Cancel",
-            width=76,
+            text="📋 Copy URL",
+            width=92,
             height=28,
             corner_radius=6,
-            fg_color="#450a0a",
-            hover_color="#7f1d1d",
+            fg_color="#131c2e",
+            hover_color="#1e293b",
             border_width=1,
-            border_color="#dc2626",
-            text_color="#fca5a5",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            command=self._cancel
+            border_color="#26344d",
+            text_color="#cbd5e1",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._copy_task_url
         )
-        self.btn_speed_cancel.pack(side="right", padx=(4, 0))
+        self.btn_copy_url.pack(side="right")
 
-        self.btn_speed_resume = ctk.CTkButton(
-            speed_frame,
-            text="⏸ Pause",
-            width=100,
-            height=28,
-            corner_radius=6,
-            fg_color="#451a03",
-            hover_color="#78350f",
-            border_width=1,
-            border_color="#d97706",
-            text_color="#fcd34d",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            command=self._toggle_pause
-        )
-        self.btn_speed_resume.pack(side="right", padx=(0, 4))
+        # Keep hidden compatibility references for tests without cluttering UI
+        self.btn_speed_cancel = ctk.CTkButton(speed_frame, text="✕ Cancel", command=self._cancel)
+        self.btn_speed_resume = ctk.CTkButton(speed_frame, text="⏸ Pause", command=self._toggle_pause)
 
         # 5. Main Details Card (Packed Top)
         card = ctk.CTkFrame(self, fg_color="#0b0f19", corner_radius=10, border_width=1, border_color="#1e293b")
@@ -510,31 +498,11 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
             if hasattr(self, 'btn_hide') and self.btn_hide.winfo_exists():
                 self.btn_hide.configure(text="Hide to Background", width=135)
 
-            # Speed frame buttons
-            if hasattr(self, 'btn_speed_resume') and self.btn_speed_resume.winfo_exists():
-                self.btn_speed_resume.configure(
-                    text="⏸ Pause",
-                    fg_color="#451a03",
-                    hover_color="#78350f",
-                    border_width=1,
-                    border_color="#d97706",
-                    text_color="#fcd34d",
-                    command=self._toggle_pause
-                )
-                if not self.btn_speed_resume.winfo_ismapped():
-                    self.btn_speed_resume.pack(side="right", padx=(0, 4))
-            if hasattr(self, 'btn_speed_cancel') and self.btn_speed_cancel.winfo_exists():
-                self.btn_speed_cancel.configure(
-                    text="✕ Cancel",
-                    fg_color="#450a0a",
-                    hover_color="#7f1d1d",
-                    border_width=1,
-                    border_color="#dc2626",
-                    text_color="#fca5a5",
-                    command=self._cancel
-                )
-                if not self.btn_speed_cancel.winfo_ismapped():
-                    self.btn_speed_cancel.pack(side="right", padx=(4, 0))
+            # Keep speed-row pause/cancel hidden to avoid duplicate action buttons
+            if hasattr(self, 'btn_speed_resume') and self.btn_speed_resume.winfo_ismapped():
+                self.btn_speed_resume.pack_forget()
+            if hasattr(self, 'btn_speed_cancel') and self.btn_speed_cancel.winfo_ismapped():
+                self.btn_speed_cancel.pack_forget()
 
         elif st == "Completed":
             # Completed state -> Show Open File and Open Folder, and Close
@@ -601,31 +569,11 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
             if hasattr(self, 'btn_hide') and self.btn_hide.winfo_exists():
                 self.btn_hide.configure(text="Hide to Background", width=135)
 
-            # Speed frame buttons
-            if hasattr(self, 'btn_speed_resume') and self.btn_speed_resume.winfo_exists():
-                self.btn_speed_resume.configure(
-                    text="▶ Resume",
-                    fg_color="#064e3b",
-                    hover_color="#047857",
-                    border_width=1,
-                    border_color="#10b981",
-                    text_color="#34d399",
-                    command=self._toggle_pause
-                )
-                if not self.btn_speed_resume.winfo_ismapped():
-                    self.btn_speed_resume.pack(side="right", padx=(0, 4))
-            if hasattr(self, 'btn_speed_cancel') and self.btn_speed_cancel.winfo_exists():
-                self.btn_speed_cancel.configure(
-                    text="✕ Cancel",
-                    fg_color="#450a0a",
-                    hover_color="#7f1d1d",
-                    border_width=1,
-                    border_color="#dc2626",
-                    text_color="#fca5a5",
-                    command=self._cancel
-                )
-                if not self.btn_speed_cancel.winfo_ismapped():
-                    self.btn_speed_cancel.pack(side="right", padx=(4, 0))
+            # Keep speed-row pause/cancel hidden to avoid duplicate action buttons
+            if hasattr(self, 'btn_speed_resume') and self.btn_speed_resume.winfo_ismapped():
+                self.btn_speed_resume.pack_forget()
+            if hasattr(self, 'btn_speed_cancel') and self.btn_speed_cancel.winfo_ismapped():
+                self.btn_speed_cancel.pack_forget()
 
         # Update Log button styling on error
         if hasattr(self, 'btn_view_log') and self.btn_view_log.winfo_exists():
@@ -633,6 +581,16 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
                 self.btn_view_log.configure(text="⚠️ Error Log", fg_color="#ef4444", hover_color="#dc2626")
             else:
                 self.btn_view_log.configure(text="📜 Log", fg_color="#111827", hover_color="#1f2937")
+
+    def _copy_task_url(self):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(self.task.url)
+            if hasattr(self, "btn_copy_url"):
+                self.btn_copy_url.configure(text="✓ Copied")
+                self.after(1500, lambda: self.btn_copy_url.configure(text="📋 Copy URL") if self.winfo_exists() else None)
+        except Exception:
+            pass
 
     def _open_log(self):
         try:

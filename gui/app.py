@@ -165,17 +165,17 @@ def get_file_icon(filename: str, category: str = "") -> str:
 
 def format_status_badge(status: str) -> str:
     if status == DownloadTask.STATUS_DOWNLOADING:
-        return "⚡ Downloading"
+        return "● Downloading"
     if status == DownloadTask.STATUS_COMPLETED:
-        return "✅ Completed"
+        return "✓ Completed"
     if status == DownloadTask.STATUS_PAUSED:
-        return "⏸️ Paused"
+        return "⏸ Paused"
     if status == DownloadTask.STATUS_ERROR:
-        return "⚠️ Error"
+        return "✕ Error"
     if status == DownloadTask.STATUS_QUEUED:
         return "⏳ Queued"
     if "reconnect" in status.lower():
-        return "🔄 Reconnecting"
+        return "↻ Reconnecting"
     return status
 
 
@@ -1544,7 +1544,9 @@ class FalconDMApp(ctk.CTk):
         style.map("Treeview.Heading", background=[("active", "#1e293b")], foreground=[("active", "#38bdf8")])
 
         columns = ("name", "size", "status", "progress", "speed", "eta", "category")
-        self.tree = ttk.Treeview(self.table_container, columns=columns, show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(self.table_container, columns=columns, show="headings", selectmode="extended")
+        self.tree.bind("<Control-a>", lambda e: (self.tree.selection_set(self.tree.get_children()), "break")[1])
+        self.tree.bind("<Control-A>", lambda e: (self.tree.selection_set(self.tree.get_children()), "break")[1])
         
         self.tree.tag_configure("odd_row", background="#060911")
         self.tree.tag_configure("even_row", background="#0a0f1c")
@@ -2878,12 +2880,16 @@ class FalconDMApp(ctk.CTk):
 
     def _on_tree_double_click(self, event):
         # Double clicking completed file opens Built-in Quick Look Preview
-        # If unfinished, opens floating download progress monitor
+        # Double clicking errored task opens Diagnostics Log
+        # Otherwise opens floating download progress monitor
         if not self.selected_task_id:
             return
         task = self.manager.tasks.get(self.selected_task_id)
         if task and task.status == DownloadTask.STATUS_COMPLETED and os.path.exists(task.save_path):
             self._on_quick_look()
+            return
+        if task and task.status == DownloadTask.STATUS_ERROR:
+            self._open_log_viewer(task=task)
             return
         self._open_floating_window()
 
@@ -2928,30 +2934,42 @@ class FalconDMApp(ctk.CTk):
         self._refresh_table()
 
     def _on_click_resume(self):
-        if self.selected_task_id:
-            self.manager.resume_task(self.selected_task_id)
+        selected = list(self.tree.selection()) if hasattr(self, "tree") else []
+        if not selected and self.selected_task_id:
+            selected = [self.selected_task_id]
+        if selected:
+            for tid in selected:
+                self.manager.resume_task(tid)
             self._refresh_table()
 
     def _on_click_pause(self):
-        if self.selected_task_id:
-            self.manager.pause_task(self.selected_task_id)
+        selected = list(self.tree.selection()) if hasattr(self, "tree") else []
+        if not selected and self.selected_task_id:
+            selected = [self.selected_task_id]
+        if selected:
+            for tid in selected:
+                self.manager.pause_task(tid)
             self._refresh_table()
 
     def _on_click_delete(self):
-        if not self.selected_task_id:
+        selected = list(self.tree.selection()) if hasattr(self, "tree") else []
+        if not selected and self.selected_task_id:
+            selected = [self.selected_task_id]
+        if not selected:
             return
-        task = self.manager.tasks.get(self.selected_task_id)
-        if not task:
-            return
-        
-        confirm = messagebox.askyesno(
-            "Confirm Delete",
-            f"Are you sure you want to remove '{task.filename}' from the download list?\n(Target file will remain intact)"
-        )
-        if confirm:
-            tid = self.selected_task_id
-            self.manager.remove_task(tid, delete_file=False)
-            self._tree_row_cache.pop(tid, None)
+
+        if len(selected) == 1:
+            task = self.manager.tasks.get(selected[0])
+            if not task:
+                return
+            prompt = f"Are you sure you want to remove '{task.filename}' from the download list?\n(Target file will remain intact)"
+        else:
+            prompt = f"Are you sure you want to remove {len(selected)} selected downloads from the list?\n(Target files will remain intact)"
+
+        if messagebox.askyesno("Confirm Delete", prompt):
+            for tid in selected:
+                self.manager.remove_task(tid, delete_file=False)
+                self._tree_row_cache.pop(tid, None)
             self.selected_task_id = None
             self._refresh_table()
             self._clear_segment_monitor()
@@ -3117,14 +3135,14 @@ class FalconDMApp(ctk.CTk):
             display_name = f" {prio_badge}{icon}  {task.filename}{mirror_badge}"
             size_str = format_bytes(task.file_size) if task.file_size > 0 else "Unknown"
             
-            # High-tech unicode progress representation
+            # Crisp geometric progress representation
             if task.status == DownloadTask.STATUS_DOWNLOADING:
                 pct = int(task.progress_pct)
                 blocks = max(0, min(10, pct // 10))
-                bar_viz = "▰" * blocks + "▱" * (10 - blocks)
-                prog_str = f"{bar_viz} {task.progress_pct:.0f}%"
+                bar_viz = "━" * blocks + "─" * (10 - blocks)
+                prog_str = f"{bar_viz}  {task.progress_pct:.0f}%"
             elif task.status == DownloadTask.STATUS_COMPLETED:
-                prog_str = "▰▰▰▰▰▰▰▰▰▰ 100%"
+                prog_str = "━━━━━━━━━━  100%"
             else:
                 prog_str = f"{task.progress_pct:.1f}%"
 
