@@ -3915,3 +3915,207 @@ class DownloadLogViewerDialog(ctk.CTkToplevel):
             self._load_logs()
 
 
+class UpdateAvailableDialog(ctk.CTkToplevel):
+    """Sleek Auto-Updater dialog for FalconDM."""
+
+    def __init__(self, parent, update_info, on_exit_for_update=None):
+        super().__init__(parent)
+        self.update_info = update_info
+        self.on_exit_for_update = on_exit_for_update
+        self._cancel_event = threading.Event()
+        self._downloading = False
+
+        self.title(f"FalconDM Update Available — v{update_info.latest_version}")
+        self.geometry("560x450")
+        self.resizable(False, False)
+        self.configure(fg_color="#060911")
+        try:
+            self.transient(parent)
+            self.grab_set()
+        except Exception:
+            pass
+
+        try:
+            sw = self.winfo_screenwidth()
+            sh = self.winfo_screenheight()
+            self.geometry(f"560x450+{max(0, (sw - 560) // 2)}+{max(0, (sh - 450) // 2)}")
+        except Exception:
+            pass
+
+        self._build_ui()
+
+    def _build_ui(self):
+        card = ctk.CTkFrame(self, fg_color="#0b111e", corner_radius=14, border_width=1, border_color="#1b263b")
+        card.pack(fill="both", expand=True, padx=16, pady=16)
+
+        hdr = ctk.CTkFrame(card, fg_color="transparent")
+        hdr.pack(fill="x", padx=18, pady=(16, 8))
+
+        ctk.CTkLabel(
+            hdr,
+            text="🚀 New FalconDM Update Available!",
+            font=ctk.CTkFont(family="Segoe UI", size=17, weight="bold"),
+            text_color="#f8fafc"
+        ).pack(anchor="w")
+
+        size_mb = f" • {self.update_info.installer_size / (1024 * 1024):.1f} MB" if self.update_info.installer_size > 0 else ""
+        ctk.CTkLabel(
+            hdr,
+            text=f"Installed: v{self.update_info.current_version}   →   Latest: v{self.update_info.latest_version}{size_mb}",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#38bdf8"
+        ).pack(anchor="w", pady=(4, 0))
+
+        ctk.CTkLabel(
+            card,
+            text="Release Notes:",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="#94a3b8"
+        ).pack(anchor="w", padx=18, pady=(6, 4))
+
+        notes_box = ctk.CTkTextbox(
+            card,
+            height=190,
+            corner_radius=10,
+            fg_color="#060911",
+            border_width=1,
+            border_color="#1b263b",
+            text_color="#cbd5e1",
+            font=ctk.CTkFont(family="Segoe UI", size=11)
+        )
+        notes_box.pack(fill="both", expand=True, padx=18, pady=(0, 12))
+        notes_box.insert("1.0", self.update_info.release_notes or "Bug fixes and improvements.")
+        notes_box.configure(state="disabled")
+
+        self.lbl_progress = ctk.CTkLabel(
+            card,
+            text="Ready to download and install automatically.",
+            font=ctk.CTkFont(size=11),
+            text_color="#94a3b8"
+        )
+        self.lbl_progress.pack(anchor="w", padx=18, pady=(0, 4))
+
+        self.prog_bar = ctk.CTkProgressBar(card, height=10, corner_radius=5, progress_color="#2563eb", fg_color="#131c2e")
+        self.prog_bar.set(0)
+        self.prog_bar.pack(fill="x", padx=18, pady=(0, 14))
+
+        btn_row = ctk.CTkFrame(card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=18, pady=(0, 16))
+
+        self.btn_update = ctk.CTkButton(
+            btn_row,
+            text="⚡ Update & Restart Now",
+            height=34,
+            corner_radius=8,
+            fg_color="#2563eb",
+            hover_color="#1d4ed8",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._start_update
+        )
+        self.btn_update.pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="🌐 GitHub",
+            width=86,
+            height=34,
+            corner_radius=8,
+            fg_color="#131c2e",
+            hover_color="#1e293b",
+            border_width=1,
+            border_color="#26344d",
+            font=ctk.CTkFont(size=11),
+            command=self._open_github
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row,
+            text="Skip Version",
+            width=95,
+            height=34,
+            corner_radius=8,
+            fg_color="#131c2e",
+            hover_color="#1e293b",
+            border_width=1,
+            border_color="#26344d",
+            text_color="#94a3b8",
+            font=ctk.CTkFont(size=11),
+            command=self._skip_version
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btn_row,
+            text="Later",
+            width=72,
+            height=34,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color="#131c2e",
+            text_color="#94a3b8",
+            font=ctk.CTkFont(size=11),
+            command=self._on_cancel
+        ).pack(side="right")
+
+    def _open_github(self):
+        import webbrowser
+        webbrowser.open(self.update_info.html_url)
+
+    def _skip_version(self):
+        config_store.set("skipped_update_version", self.update_info.latest_version)
+        self._on_cancel()
+
+    def _on_cancel(self):
+        self._cancel_event.set()
+        self.destroy()
+
+    def _start_update(self):
+        if self._downloading:
+            return
+        if not self.update_info.installer_url:
+            self._open_github()
+            return
+
+        self._downloading = True
+        self.btn_update.configure(state="disabled", text="Downloading...")
+        self.lbl_progress.configure(text="Connecting to GitHub release CDN...", text_color="#38bdf8")
+
+        def worker():
+            try:
+                try:
+                    from core.updater import download_update_installer, launch_installer_and_exit
+                except ImportError:
+                    from ..core.updater import download_update_installer, launch_installer_and_exit
+
+                def on_prog(dl, total, speed):
+                    pct = (dl / total) if total > 0 else 0.0
+                    dl_mb = dl / (1024 * 1024)
+                    tot_mb = total / (1024 * 1024)
+                    spd_mb = speed / (1024 * 1024)
+                    txt = f"Downloading v{self.update_info.latest_version}: {dl_mb:.1f} / {tot_mb:.1f} MB ({pct * 100:.0f}%) • {spd_mb:.1f} MB/s" if total > 0 else f"Downloading: {dl_mb:.1f} MB • {spd_mb:.1f} MB/s"
+                    if self.winfo_exists():
+                        self.after(0, lambda p=pct, t=txt: (self.prog_bar.set(p), self.lbl_progress.configure(text=t)))
+
+                installer_path = download_update_installer(
+                    self.update_info.installer_url,
+                    self.update_info.installer_name or f"FalconDM-Setup-v{self.update_info.latest_version}.exe",
+                    progress_cb=on_prog,
+                    cancel_event=self._cancel_event,
+                )
+
+                if self.winfo_exists():
+                    self.after(0, lambda: self.lbl_progress.configure(text="✅ Download complete! Launching installer & restarting...", text_color="#10b981"))
+                    self.after(500, lambda: launch_installer_and_exit(installer_path, silent=True, exit_callback=self.on_exit_for_update))
+            except InterruptedError:
+                pass
+            except Exception as exc:
+                if self.winfo_exists():
+                    self.after(0, lambda e=str(exc): (
+                        self.lbl_progress.configure(text=f"❌ Update failed: {e}", text_color="#ef4444"),
+                        self.btn_update.configure(state="normal", text="🔄 Retry Update"),
+                    ))
+                self._downloading = False
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+

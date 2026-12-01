@@ -854,7 +854,7 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
         if w < 20 or h < 8:
             return
 
-        segments = getattr(self.task, "segments", [])
+        segments = list(getattr(self.task, "segments", []) or [])
         total_size = getattr(self.task, "file_size", 0)
 
         # Background base track
@@ -906,113 +906,128 @@ class FloatingDownloadDialog(ctk.CTkToplevel):
                 self.after(1000, update_loop)
                 return
 
-            palette = self.get_theme_palette()
-            latency = getattr(self.task, "latency_ms", 0.0)
-            conn_count = getattr(self.task, 'num_connections', 8)
-            head_str = f"⚡ FalconDM Turbo Download ({conn_count} Connections"
-            if latency > 0:
-                head_str += f" • {latency:.0f}ms Ping"
-            head_str += ")"
-            if hasattr(self, 'lbl_head') and self.lbl_head.winfo_exists():
-                self.lbl_head.configure(text=head_str, text_color=palette.get("accent", "#38bdf8"))
+            should_reschedule = True
+            try:
+                palette = self.get_theme_palette()
+                latency = getattr(self.task, "latency_ms", 0.0)
+                conn_count = getattr(self.task, 'num_connections', 8)
+                segments = list(getattr(self.task, "segments", []) or [])
 
-            self.lbl_fname.configure(text=self.task.filename)
+                head_str = f"⚡ FalconDM Turbo Download ({len(segments) or conn_count} Connections"
+                if latency > 0:
+                    head_str += f" • {latency:.0f}ms Ping"
+                head_str += ")"
+                if hasattr(self, 'lbl_head') and self.lbl_head.winfo_exists():
+                    self.lbl_head.configure(text=head_str, text_color=palette.get("accent", "#38bdf8"))
 
-            if getattr(self.task, "status", "") == "Auto-reconnecting":
-                msg = getattr(self.task, "error_message", "Auto-reconnecting...")
-                self.lbl_status.configure(text=msg, text_color="#f59e0b")
-            elif getattr(self.task, "status", "") == "Error":
-                self.lbl_status.configure(text=f"Error: {self.task.error_message}", text_color="#ef4444")
-            elif getattr(self.task, "status", "") == "Completed":
-                self.lbl_status.configure(text="Completed", text_color="#10b981")
-            else:
-                self.lbl_status.configure(text=self.task.status, text_color=palette.get("accent", "#38bdf8"))
-            
-            prog = getattr(self.task, "progress_pct", 0.0) / 100.0
-            self.prog_bar.configure(progress_color=palette.get("primary", "#0284c7"))
-            self.prog_bar.set(prog)
+                if hasattr(self, 'lbl_stream_count_hud') and self.lbl_stream_count_hud.winfo_exists():
+                    stream_n = len(segments) if segments else (conn_count if self.task.status == "Downloading" else 0)
+                    self.lbl_stream_count_hud.configure(
+                        text=f"{stream_n} Stream{'s' if stream_n != 1 else ''}",
+                        text_color="#10b981" if self.task.status == "Completed" else palette.get("accent", "#38bdf8")
+                    )
 
-            size_str = format_bytes(self.task.file_size) if self.task.file_size > 0 else "Unknown"
-            dl_str = format_bytes(self.task.downloaded_bytes)
-            self.lbl_downloaded.configure(text=f"{dl_str} of {size_str} ({getattr(self.task, 'progress_pct', 0.0):.1f}%)")
+                self.lbl_fname.configure(text=self.task.filename)
 
-            speed_str = format_speed(self.task.speed_bps)
-            eta_str = format_time(self.task.eta_seconds)
-            self.lbl_speed_eta.configure(text=f"Speed: {speed_str} | Time Left: {eta_str}")
-
-            # Update live speed waveform
-            self.speed_history.append(self.task.speed_bps)
-            if len(self.speed_history) > 35:
-                self.speed_history.pop(0)
-            if self.task.speed_bps > self.peak_speed_seen:
-                self.peak_speed_seen = self.task.speed_bps
-            if hasattr(self, "lbl_peak_speed_graph"):
-                self.lbl_peak_speed_graph.configure(text=f"Peak: {format_speed(self.peak_speed_seen)}")
-            self._draw_speed_graph()
-            self._draw_segment_matrix()
-
-            # Keep button states in sync with live status
-            self._sync_buttons()
-
-            # Update segment rows
-            segments = getattr(self.task, "segments", [])
-            while len(self.thread_rows) < len(segments):
-                idx = len(self.thread_rows)
-                row = ctk.CTkFrame(self.table_scroll, fg_color="#0f172a", height=28, corner_radius=4)
-                row.pack(fill="x", pady=2)
-                row.pack_propagate(False)
-
-                t_lbl = ctk.CTkLabel(row, text=f"Thread #{idx+1}", font=ctk.CTkFont(size=10, weight="bold"), width=70, anchor="w")
-                t_lbl.pack(side="left", padx=8)
-
-                bar = ctk.CTkProgressBar(row, height=8, corner_radius=2, progress_color="#38bdf8", fg_color="#1e293b")
-                bar.pack(side="left", fill="x", expand=True, padx=6)
-
-                pct = ctk.CTkLabel(row, text="0%", font=ctk.CTkFont(size=9), width=50, anchor="e")
-                pct.pack(side="right", padx=8)
-
-                range_lbl = ctk.CTkLabel(row, text="", font=ctk.CTkFont(size=9), text_color="#94a3b8", width=120, anchor="center")
-                range_lbl.pack(side="right")
-
-                self.thread_rows.append((row, bar, pct, range_lbl))
-
-            for i, seg in enumerate(segments):
-                row, bar, pct, range_lbl = self.thread_rows[i]
-                bar.set(seg.progress_pct / 100.0)
-                pct.configure(text=f"{seg.progress_pct:.1f}%")
-                range_lbl.configure(text=f"{format_bytes(seg.downloaded_bytes)} / {format_bytes(seg.total_bytes)}")
-                
-                if seg.status == "completed":
-                    bar.configure(progress_color="#10b981")
-                elif seg.status == "downloading":
-                    bar.configure(progress_color=palette.get("accent", "#38bdf8"))
+                if getattr(self.task, "status", "") == "Auto-reconnecting":
+                    msg = getattr(self.task, "error_message", "Auto-reconnecting...")
+                    self.lbl_status.configure(text=msg, text_color="#f59e0b")
+                elif getattr(self.task, "status", "") == "Error":
+                    self.lbl_status.configure(text=f"Error: {self.task.error_message}", text_color="#ef4444")
+                elif getattr(self.task, "status", "") == "Completed":
+                    self.lbl_status.configure(text="Completed", text_color="#10b981")
                 else:
-                    bar.configure(progress_color="#64748b")
+                    self.lbl_status.configure(text=self.task.status, text_color=palette.get("accent", "#38bdf8"))
+                
+                prog = getattr(self.task, "progress_pct", 0.0) / 100.0
+                self.prog_bar.configure(progress_color="#10b981" if self.task.status == "Completed" else palette.get("primary", "#0284c7"))
+                self.prog_bar.set(prog)
 
-            # Check completion actions (one-shot guarded)
-            if self.task.status == "Completed":
-                if self.play_chime.get() and not getattr(self, "_chime_played", False):
-                    self._chime_played = True
-                    try:
-                        from core.platform_utils import play_audio_alert
-                        play_audio_alert("complete")
-                    except Exception:
-                        pass
-                if self.open_when_done.get() and not getattr(self, "_opened_when_done", False) and os.path.exists(self.task.save_path):
-                    self._opened_when_done = True
-                    try:
-                        os.startfile(self.task.save_path)
-                    except Exception:
-                        pass
+                size_str = format_bytes(self.task.file_size) if self.task.file_size > 0 else "Unknown"
+                dl_str = format_bytes(self.task.downloaded_bytes)
+                self.lbl_downloaded.configure(text=f"{dl_str} of {size_str} ({getattr(self.task, 'progress_pct', 0.0):.1f}%)")
 
-                if self.shutdown_on_complete.get() and not getattr(self, "_shutdown_triggered", False):
-                    self._shutdown_triggered = True
-                    subprocess.run("shutdown /s /t 60", shell=True)
+                speed_str = format_speed(self.task.speed_bps)
+                eta_str = format_time(self.task.eta_seconds)
+                self.lbl_speed_eta.configure(text=f"Speed: {speed_str} | Time Left: {eta_str}")
 
-                if self.auto_close.get():
-                    self.destroy()
-                    return
+                # Update live speed waveform
+                self.speed_history.append(self.task.speed_bps)
+                if len(self.speed_history) > 35:
+                    self.speed_history.pop(0)
+                if self.task.speed_bps > self.peak_speed_seen:
+                    self.peak_speed_seen = self.task.speed_bps
+                if hasattr(self, "lbl_peak_speed_graph"):
+                    self.lbl_peak_speed_graph.configure(text=f"Peak: {format_speed(self.peak_speed_seen)}")
+                self._draw_speed_graph()
+                self._draw_segment_matrix()
 
-            self.after(350, update_loop)
+                # Keep button states in sync with live status
+                self._sync_buttons()
 
-        self.after(350, update_loop)
+                # Update segment rows (only when not showing completed security card)
+                if self.task.status != "Completed":
+                    while len(self.thread_rows) < len(segments):
+                        idx = len(self.thread_rows)
+                        row = ctk.CTkFrame(self.table_scroll, fg_color="#0f172a", height=28, corner_radius=4)
+                        row.pack(fill="x", pady=2)
+                        row.pack_propagate(False)
+
+                        t_lbl = ctk.CTkLabel(row, text=f"Thread #{idx+1}", font=ctk.CTkFont(size=10, weight="bold"), width=70, anchor="w")
+                        t_lbl.pack(side="left", padx=8)
+
+                        bar = ctk.CTkProgressBar(row, height=8, corner_radius=2, progress_color="#38bdf8", fg_color="#1e293b")
+                        bar.pack(side="left", fill="x", expand=True, padx=6)
+
+                        pct = ctk.CTkLabel(row, text="0%", font=ctk.CTkFont(size=9), width=50, anchor="e")
+                        pct.pack(side="right", padx=8)
+
+                        range_lbl = ctk.CTkLabel(row, text="", font=ctk.CTkFont(size=9), text_color="#94a3b8", width=120, anchor="center")
+                        range_lbl.pack(side="right")
+
+                        self.thread_rows.append((row, bar, pct, range_lbl))
+
+                    for i, seg in enumerate(segments[:len(self.thread_rows)]):
+                        row, bar, pct, range_lbl = self.thread_rows[i]
+                        bar.set(seg.progress_pct / 100.0)
+                        pct.configure(text=f"{seg.progress_pct:.1f}%")
+                        range_lbl.configure(text=f"{format_bytes(seg.downloaded_bytes)} / {format_bytes(seg.total_bytes)}")
+                        
+                        if seg.status == "completed":
+                            bar.configure(progress_color="#10b981")
+                        elif seg.status == "downloading":
+                            bar.configure(progress_color=palette.get("accent", "#38bdf8"))
+                        else:
+                            bar.configure(progress_color="#64748b")
+
+                # Check completion actions (one-shot guarded)
+                if self.task.status == "Completed":
+                    if self.play_chime.get() and not getattr(self, "_chime_played", False):
+                        self._chime_played = True
+                        try:
+                            from core.platform_utils import play_audio_alert
+                            play_audio_alert("complete")
+                        except Exception:
+                            pass
+                    if self.open_when_done.get() and not getattr(self, "_opened_when_done", False) and os.path.exists(self.task.save_path):
+                        self._opened_when_done = True
+                        try:
+                            os.startfile(self.task.save_path)
+                        except Exception:
+                            pass
+
+                    if self.shutdown_on_complete.get() and not getattr(self, "_shutdown_triggered", False):
+                        self._shutdown_triggered = True
+                        subprocess.run("shutdown /s /t 60", shell=True)
+
+                    if self.auto_close.get():
+                        should_reschedule = False
+                        self.destroy()
+                        return
+            except Exception:
+                pass
+            finally:
+                if should_reschedule and self.winfo_exists():
+                    self.after(350, update_loop)
+
+        self.after(200, update_loop)

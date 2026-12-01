@@ -30,7 +30,9 @@ DEFAULT_SETTINGS = {
     "github_acceleration_enabled": True,
     "huggingface_acceleration_enabled": True,
     "wrapped_links_enabled": True,
-    "arxiv_resolver_enabled": True
+    "arxiv_resolver_enabled": True,
+    "auto_check_updates": True,
+    "skipped_update_version": ""
 }
 
 THEME_PALETTES: Dict[str, Dict[str, str]] = {

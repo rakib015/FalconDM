@@ -662,7 +662,7 @@ class FalconDMApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("FalconDM v2.8.3 - High Speed Turbo Download Accelerator")
+        self.title("FalconDM v2.8.4 - High Speed Turbo Download Accelerator")
         self.geometry("1260x800")
         self.minsize(1060, 680)
         try:
@@ -778,6 +778,10 @@ class FalconDMApp(ctk.CTk):
         self.bind("<space>", lambda e: self._on_quick_look() if self.focus_get() != getattr(self, "search_entry", None) and self.selected_task_id else None)
         if hasattr(self, 'tree'):
             self.tree.bind("<Delete>", lambda e: self._on_click_delete())
+
+        # Schedule silent background update check 4 seconds after startup
+        if config_store.get("auto_check_updates", True):
+            self.after(4000, lambda: self._check_updates_async(silent=True))
             def _handle_space(e):
                 if self.selected_task_id:
                     t = self.manager.tasks.get(self.selected_task_id)
@@ -949,7 +953,7 @@ class FalconDMApp(ctk.CTk):
         ctk.CTkLabel(title_row, text="FalconDM", font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"), text_color="#f8fafc").pack(side="left")
         self.lbl_version_pill = ctk.CTkLabel(
             title_row,
-            text="v2.8.3",
+            text="v2.8.4",
             font=ctk.CTkFont(size=9, weight="bold"),
             fg_color=palette["badge_bg"],
             text_color=palette["accent"],
@@ -1293,7 +1297,8 @@ class FalconDMApp(ctk.CTk):
         menu.add_command(label="📦 Build Extension Store Packages (.zip)...", command=self._on_build_extension_packages)
         menu.add_separator()
         menu.add_command(label="📜 View Download Diagnostics & Error Logs", command=self._open_log_viewer)
-        menu.add_command(label="ℹ️ About FalconDM v2.8.2", command=self._show_about_dialog)
+        menu.add_command(label="🔄 Check for Updates...", command=lambda: self._check_updates_async(silent=False))
+        menu.add_command(label="ℹ️ About FalconDM v2.8.4", command=self._show_about_dialog)
 
         try:
             x = self.btn_tools.winfo_rootx()
@@ -1315,6 +1320,43 @@ class FalconDMApp(ctk.CTk):
             "are routed through high-speed mirrors with seamless auto-failover."
         )
 
+    def _check_updates_async(self, silent: bool = False):
+        """Checks GitHub Releases in a background thread and prompts UpdateAvailableDialog if newer."""
+        def worker():
+            try:
+                try:
+                    from core.updater import check_for_updates
+                except ImportError:
+                    from ..core.updater import check_for_updates
+                info = check_for_updates()
+                self.dispatch_to_main(lambda: self._handle_update_check_result(info, silent))
+            except Exception as exc:
+                if not silent:
+                    self.dispatch_to_main(lambda e=str(exc): messagebox.showerror("Update Check Failed", f"Could not check for updates:\n{e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_update_check_result(self, info, silent: bool = False):
+        if info.error:
+            if not silent:
+                messagebox.showwarning("Update Check", f"Could not reach GitHub update server:\n{info.error}")
+            return
+
+        if info.has_update:
+            skipped = config_store.get("skipped_update_version", "")
+            if silent and skipped == info.latest_version:
+                return
+            try:
+                from gui.dialogs import UpdateAvailableDialog
+            except ImportError:
+                from .dialogs import UpdateAvailableDialog
+            UpdateAvailableDialog(self, info, on_exit_for_update=self._on_exit_app)
+        elif not silent:
+            messagebox.showinfo(
+                "Up to Date",
+                f"⚡ You are running the latest version of FalconDM (v{info.current_version})!"
+            )
+
     def _show_about_dialog(self):
         messagebox.showinfo(
             "About FalconDM v2.8.2",
@@ -1334,7 +1376,7 @@ class FalconDMApp(ctk.CTk):
             "• Anti-Corruption Non-Range Fallback & In-Flight Demotion\n"
             "• Multi-Thread Video & Audio Stream Grabber\n"
             "• Automated Queue Scheduler & Dynamic Bandwidth Limiter\n\n"
-            "Status: v2.8.3 Active & Ready"
+            "Status: v2.8.4 Active & Ready"
         )
 
     def _build_sidebar(self):
