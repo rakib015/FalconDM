@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/logo.png" alt="FalconDM Logo" width="150"/>
-  <h1>FalconDM</h1>
-  <p><strong>Free, Open-Source, Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
-  <p>Built to match and surpass commercial download managers with a 32-stream zero-copy engine, 1,000+ site media extraction, BitTorrent/Magnet support, and a modern customizable dark UI.</p>
+  <img src="assets/logo.png" alt="FalconDM Logo" width="170"/>
+  <h1>FalconDM v3.0 — Fluent Glass</h1>
+  <p><strong>Rebuilt in Rust + Tauri v2 • Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
+  <p>Powered by a zero-copy <code>tokio</code> 32-stream HTTP engine, Windows 11 Mica/Acrylic Fluent Glass UI, 1,000+ site media extraction, and global edge mirror acceleration.</p>
 
   <p>
     <a href="https://github.com/rakib015/FalconDM/releases/latest">
@@ -14,9 +14,8 @@
     <a href="https://github.com/rakib015/FalconDM/stargazers">
       <img src="https://img.shields.io/github/stars/rakib015/FalconDM?color=f59e0b&style=for-the-badge" alt="GitHub Stars"/>
     </a>
-    <img src="https://img.shields.io/badge/Tests-39%2F39%20Passing-10b981?style=for-the-badge" alt="Tests Passing"/>
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0ea5e9?style=for-the-badge" alt="Platform"/>
-    <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+"/>
+    <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-ea580c?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + Tauri v2"/>
+    <img src="https://img.shields.io/badge/UI-Fluent%20Glass%20(Mica)-0ea5e9?style=for-the-badge" alt="Fluent Glass"/>
   </p>
 
   <p>
@@ -44,9 +43,9 @@ Choose the option that fits your workflow:
 
 | Method | Target | Download / Command |
 |---|---|---|
-| **Windows Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v2.8.4.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Chromium Extension** | Chrome, Edge, Brave, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v2.8.4.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v2.8.4.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Windows Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.0.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Chromium Extension** | Chrome, Edge, Brave, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.0.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
 | **From Source** | Windows, Linux, macOS (Python 3.10+) | `git clone https://github.com/rakib015/FalconDM.git` |
 
 > **Automatic Updates:** FalconDM checks GitHub Releases automatically on startup (or anytime via **Tools → Check for Updates...**) and applies updates in-place with one click.

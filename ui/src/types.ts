@@ -1,0 +1,75 @@
+export type TaskStatus = "Queued" | "Downloading" | "Paused" | "Completed" | "Error";
+
+export interface Segment {
+  index: number;
+  start: number;
+  end: number;
+  current: number;
+  status: string;
+}
+
+export interface DownloadTask {
+  task_id: string;
+  url: string;
+  original_url: string;
+  mirrors: string[];
+  filename: string;
+  save_path: string;
+  category: string;
+  file_size: number;
+  downloaded_bytes: number;
+  progress_pct: number;
+  speed_bps: number;
+  eta_seconds: number;
+  status: TaskStatus;
+  error_message: string;
+  num_connections: number;
+  latency_ms: number;
+  resumable: boolean;
+  format_id: string;
+  sha256: string;
+  md5: string;
+  segments: Segment[];
+  created_at: number;
+}
+
+export interface AppSettings {
+  default_download_dir: string;
+  default_threads: number;
+  max_concurrent_tasks: number;
+  theme_mode: "dark" | "light";
+  github_acceleration_enabled: boolean;
+  huggingface_acceleration_enabled: boolean;
+  auto_speed_optimizer: boolean;
+  auto_check_updates: boolean;
+  minimize_to_tray: boolean;
+  skipped_update_version: string;
+}
+
+export interface UpdateInfo {
+  has_update: boolean;
+  current_version: string;
+  latest_version: string;
+  release_name: string;
+  release_notes: string;
+  html_url: string;
+  installer_url: string;
+  installer_name: string;
+  installer_size: number;
+  error: string;
+}
+
+export interface MediaFormat {
+  format_id: string;
+  label: string;
+  ext: string;
+}
+
+export interface MediaProbeResult {
+  title: string;
+  uploader: string;
+  duration: string;
+  thumbnail: string;
+  formats: MediaFormat[];
+  error: string;
+}

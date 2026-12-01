@@ -1,0 +1,868 @@
+use crate::models::{
+    detect_category, is_media_site, sanitize_filename, AppSettings, DownloadTask, MediaFormat,
+    MediaProbeResult, Segment, TaskStatus,
+};
+use crate::resolvers::resolve_url;
+use futures_util::StreamExt;
+use md5::{Digest as Md5Digest, Md5};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use sha2::Sha256;
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, Read};
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
+use tokio::process::Command;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct DownloadManager {
+    pub tasks: Arc<RwLock<HashMap<String, DownloadTask>>>,
+    pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
+    pub settings: Arc<RwLock<AppSettings>>,
+    pub client: reqwest::Client,
+    pub state_path: PathBuf,
+    pub settings_path: PathBuf,
+    pub app_handle: Arc<RwLock<Option<AppHandle>>>,
+}
+
+impl DownloadManager {
+    pub fn new() -> Self {
+        let base_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM");
+        let _ = fs::create_dir_all(&base_dir);
+        let state_path = base_dir.join("downloads_v3.json");
+        let settings_path = base_dir.join("settings_v3.json");
+
+        let settings: AppSettings = fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let _ = fs::create_dir_all(&settings.default_download_dir);
+
+        let mut loaded_tasks: HashMap<String, DownloadTask> = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        for t in loaded_tasks.values_mut() {
+            if t.status == TaskStatus::Downloading {
+                t.status = TaskStatus::Paused;
+                t.speed_bps = 0.0;
+                t.eta_seconds = 0;
+            }
+        }
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.0")
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        Self {
+            tasks: Arc::new(RwLock::new(loaded_tasks)),
+            cancel_flags: Arc::new(RwLock::new(HashMap::new())),
+            settings: Arc::new(RwLock::new(settings)),
+            client,
+            state_path,
+            settings_path,
+            app_handle: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub async fn set_app_handle(&self, handle: AppHandle) {
+        *self.app_handle.write().await = Some(handle);
+    }
+
+    pub async fn emit_tasks(&self) {
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            let list = self.list_tasks().await;
+            let _ = handle.emit("tasks-updated", list);
+        }
+    }
+
+    pub async fn save_state(&self) {
+        let tasks = self.tasks.read().await;
+        if let Ok(json) = serde_json::to_string_pretty(&*tasks) {
+            let _ = fs::write(&self.state_path, json);
+        }
+    }
+
+    pub async fn save_settings(&self, new_settings: AppSettings) {
+        let _ = fs::create_dir_all(&new_settings.default_download_dir);
+        if let Ok(json) = serde_json::to_string_pretty(&new_settings) {
+            let _ = fs::write(&self.settings_path, json);
+        }
+        *self.settings.write().await = new_settings;
+    }
+
+    pub async fn list_tasks(&self) -> Vec<DownloadTask> {
+        let map = self.tasks.read().await;
+        let mut list: Vec<DownloadTask> = map.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    }
+
+    pub async fn add_download(
+        &self,
+        raw_url: String,
+        custom_filename: Option<String>,
+        custom_dir: Option<String>,
+        connections: Option<usize>,
+        format_id: Option<String>,
+    ) -> Result<DownloadTask, String> {
+        let settings = self.settings.read().await.clone();
+        let resolved = resolve_url(
+            &raw_url,
+            settings.github_acceleration_enabled,
+            settings.huggingface_acceleration_enabled,
+        );
+
+        let initial_name = custom_filename
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Self::extract_filename_from_url(&resolved.resolved_url));
+        let clean_name = sanitize_filename(&initial_name);
+        let category = detect_category(&clean_name, &resolved.resolved_url);
+
+        let target_dir = custom_dir
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| settings.default_download_dir.clone());
+        let _ = fs::create_dir_all(&target_dir);
+
+        let save_path = PathBuf::from(&target_dir)
+            .join(&clean_name)
+            .to_string_lossy()
+            .to_string();
+
+        let task_id = Uuid::new_v4().to_string();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let task = DownloadTask {
+            task_id: task_id.clone(),
+            url: resolved.resolved_url,
+            original_url: raw_url,
+            mirrors: resolved.mirrors,
+            filename: clean_name,
+            save_path,
+            category,
+            file_size: 0,
+            downloaded_bytes: 0,
+            progress_pct: 0.0,
+            speed_bps: 0.0,
+            eta_seconds: 0,
+            status: TaskStatus::Downloading,
+            error_message: String::new(),
+            num_connections: connections.unwrap_or(settings.default_threads).clamp(1, 32),
+            latency_ms: 0,
+            resumable: false,
+            format_id: format_id.unwrap_or_default(),
+            sha256: String::new(),
+            md5: String::new(),
+            segments: Vec::new(),
+            created_at: now,
+        };
+
+        self.tasks.write().await.insert(task_id.clone(), task.clone());
+        self.save_state().await;
+        self.emit_tasks().await;
+
+        let mgr = self.clone();
+        let tid = task_id.clone();
+        tokio::spawn(async move {
+            mgr.run_task(tid).await;
+        });
+
+        Ok(task)
+    }
+
+    pub async fn pause_task(&self, task_id: &str) {
+        if let Some(flag) = self.cancel_flags.read().await.get(task_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+            if t.status == TaskStatus::Downloading || t.status == TaskStatus::Queued {
+                t.status = TaskStatus::Paused;
+                t.speed_bps = 0.0;
+                t.eta_seconds = 0;
+            }
+        }
+        self.save_state().await;
+        self.emit_tasks().await;
+    }
+
+    pub async fn resume_task(&self, task_id: &str) {
+        let should_start = {
+            let mut map = self.tasks.write().await;
+            if let Some(t) = map.get_mut(task_id) {
+                if t.status != TaskStatus::Completed && t.status != TaskStatus::Downloading {
+                    t.status = TaskStatus::Downloading;
+                    t.error_message.clear();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if should_start {
+            self.save_state().await;
+            self.emit_tasks().await;
+            let mgr = self.clone();
+            let tid = task_id.to_string();
+            tokio::spawn(async move {
+                mgr.run_task(tid).await;
+            });
+        }
+    }
+
+    pub async fn remove_task(&self, task_id: &str, delete_file: bool) {
+        if let Some(flag) = self.cancel_flags.read().await.get(task_id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        let removed = self.tasks.write().await.remove(task_id);
+        self.cancel_flags.write().await.remove(task_id);
+        if delete_file {
+            if let Some(t) = removed {
+                let _ = fs::remove_file(&t.save_path);
+            }
+        }
+        self.save_state().await;
+        self.emit_tasks().await;
+    }
+
+    pub async fn pause_all(&self) {
+        let ids: Vec<String> = self.tasks.read().await.keys().cloned().collect();
+        for id in ids {
+            self.pause_task(&id).await;
+        }
+    }
+
+    pub async fn resume_all(&self) {
+        let ids: Vec<String> = self.tasks.read().await.keys().cloned().collect();
+        for id in ids {
+            self.resume_task(&id).await;
+        }
+    }
+
+    async fn run_task(&self, task_id: String) {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        self.cancel_flags.write().await.insert(task_id.clone(), stop_flag.clone());
+
+        let task_snapshot = match self.tasks.read().await.get(&task_id).cloned() {
+            Some(t) => t,
+            None => return,
+        };
+
+        // Check if media site or explicit yt-dlp format
+        if is_media_site(&task_snapshot.original_url) || !task_snapshot.format_id.is_empty() {
+            self.run_media_task(task_id, task_snapshot, stop_flag).await;
+            return;
+        }
+
+        // Probe HTTP target (try primary + mirrors)
+        let mut candidate_urls = vec![task_snapshot.url.clone()];
+        candidate_urls.extend(task_snapshot.mirrors.clone());
+
+        let mut active_url = task_snapshot.url.clone();
+        let mut probed_size = task_snapshot.file_size;
+        let mut probed_resumable = task_snapshot.resumable;
+        let mut probed_name = task_snapshot.filename.clone();
+        let mut probed_latency = 0u64;
+        let mut probe_ok = false;
+
+        for cand in &candidate_urls {
+            if stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok((sz, res, fname, lat)) = self.probe_url(cand).await {
+                active_url = cand.clone();
+                if sz > 0 {
+                    probed_size = sz;
+                }
+                probed_resumable = res;
+                if let Some(f) = fname {
+                    if !f.is_empty() {
+                        probed_name = sanitize_filename(&f);
+                    }
+                }
+                probed_latency = lat;
+                probe_ok = true;
+                break;
+            }
+        }
+
+        if !probe_ok {
+            if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                t.status = TaskStatus::Error;
+                t.error_message = "Unable to reach host or all mirrors failed.".to_string();
+            }
+            self.save_state().await;
+            self.emit_tasks().await;
+            return;
+        }
+
+        // Initialize segments if empty
+        let settings = self.settings.read().await.clone();
+        let mut final_conns = task_snapshot.num_connections;
+        if settings.auto_speed_optimizer && probed_size > 0 {
+            if probed_size < 1024 * 1024 || !probed_resumable {
+                final_conns = 1;
+            } else if probed_latency < 80 && probed_size > 20 * 1024 * 1024 {
+                final_conns = final_conns.max(16).min(32);
+            }
+        }
+        if !probed_resumable || probed_size == 0 {
+            final_conns = 1;
+        }
+
+        let save_path = {
+            let mut map = self.tasks.write().await;
+            let t = match map.get_mut(&task_id) {
+                Some(t) => t,
+                None => return,
+            };
+            t.url = active_url.clone();
+            t.file_size = probed_size;
+            t.resumable = probed_resumable;
+            t.latency_ms = probed_latency;
+            t.num_connections = final_conns;
+            if t.filename == "download.bin" || t.filename == "file" {
+                let parent = Path::new(&t.save_path).parent().unwrap_or_else(|| Path::new("."));
+                t.filename = probed_name.clone();
+                t.category = detect_category(&t.filename, &t.url);
+                t.save_path = parent.join(&t.filename).to_string_lossy().to_string();
+            }
+            if t.segments.is_empty() {
+                if probed_size > 0 && final_conns > 1 {
+                    let chunk = probed_size / final_conns as u64;
+                    let mut segs = Vec::new();
+                    for i in 0..final_conns {
+                        let start = i as u64 * chunk;
+                        let end = if i == final_conns - 1 {
+                            probed_size - 1
+                        } else {
+                            (i as u64 + 1) * chunk - 1
+                        };
+                        segs.push(Segment {
+                            index: i,
+                            start,
+                            end,
+                            current: start,
+                            status: "pending".to_string(),
+                        });
+                    }
+                    t.segments = segs;
+                } else {
+                    let end = if probed_size > 0 { probed_size - 1 } else { 0 };
+                    t.segments = vec![Segment {
+                        index: 0,
+                        start: 0,
+                        end,
+                        current: 0,
+                        status: "pending".to_string(),
+                    }];
+                }
+            }
+            t.save_path.clone()
+        };
+
+        // Pre-allocate output file
+        if let Ok(file) = OpenOptions::new().create(true).write(true).read(true).open(&save_path) {
+            if probed_size > 0 {
+                let _ = file.set_len(probed_size);
+            }
+            let file_arc = Arc::new(file);
+
+            let seg_list = {
+                self.tasks.read().await.get(&task_id).map(|t| t.segments.clone()).unwrap_or_default()
+            };
+
+            let mut handles = Vec::new();
+            for seg in seg_list {
+                if seg.status == "completed" || (probed_size > 0 && seg.current > seg.end) {
+                    continue;
+                }
+                let client = self.client.clone();
+                let url = active_url.clone();
+                let file_ref = file_arc.clone();
+                let tasks_ref = self.tasks.clone();
+                let tid = task_id.clone();
+                let flag = stop_flag.clone();
+                let multi = probed_resumable && probed_size > 0 && final_conns > 1;
+
+                let h = tokio::spawn(async move {
+                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag).await;
+                });
+                handles.push(h);
+            }
+
+            // Progress & speed monitor loop
+            let mut last_bytes = self.tasks.read().await.get(&task_id).map(|t| t.downloaded_bytes).unwrap_or(0);
+            let mut last_tick = Instant::now();
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f64().max(0.1);
+                let mut done = false;
+                let mut errored = false;
+
+                {
+                    let mut map = self.tasks.write().await;
+                    if let Some(t) = map.get_mut(&task_id) {
+                        let total_dl: u64 = t.segments.iter().map(|s| s.downloaded_bytes()).sum();
+                        let delta = total_dl.saturating_sub(last_bytes);
+                        let speed = delta as f64 / dt;
+                        last_bytes = total_dl;
+                        last_tick = now;
+
+                        t.downloaded_bytes = total_dl;
+                        t.speed_bps = speed;
+                        if t.file_size > 0 {
+                            t.progress_pct = ((total_dl as f64 / t.file_size as f64) * 100.0).min(100.0);
+                            if speed > 0.0 {
+                                t.eta_seconds = ((t.file_size.saturating_sub(total_dl)) as f64 / speed) as u64;
+                            } else {
+                                t.eta_seconds = 0;
+                            }
+                        }
+
+                        let all_completed = !t.segments.is_empty() && t.segments.iter().all(|s| s.status == "completed");
+                        let any_active = t.segments.iter().any(|s| s.status == "downloading" || s.status == "pending");
+                        let any_err = t.segments.iter().any(|s| s.status == "error");
+
+                        if all_completed {
+                            t.status = TaskStatus::Completed;
+                            t.progress_pct = 100.0;
+                            t.speed_bps = 0.0;
+                            t.eta_seconds = 0;
+                            done = true;
+                        } else if !any_active && any_err {
+                            t.status = TaskStatus::Error;
+                            t.speed_bps = 0.0;
+                            errored = true;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+
+                self.emit_tasks().await;
+                if done || errored {
+                    self.save_state().await;
+                    break;
+                }
+            }
+
+            for h in handles {
+                let _ = h.await;
+            }
+        } else {
+            if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                t.status = TaskStatus::Error;
+                t.error_message = format!("Cannot open file for writing: {}", save_path);
+            }
+            self.save_state().await;
+            self.emit_tasks().await;
+        }
+    }
+
+    async fn download_segment(
+        client: reqwest::Client,
+        url: String,
+        file: Arc<File>,
+        tasks: Arc<RwLock<HashMap<String, DownloadTask>>>,
+        task_id: String,
+        mut seg: Segment,
+        use_range: bool,
+        stop_flag: Arc<AtomicBool>,
+    ) {
+        if let Some(t) = tasks.write().await.get_mut(&task_id) {
+            if let Some(s) = t.segments.get_mut(seg.index) {
+                s.status = "downloading".to_string();
+            }
+        }
+
+        let mut req = client.get(&url);
+        if use_range {
+            req = req.header(RANGE, format!("bytes={}-{}", seg.current, seg.end));
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let mut stream = resp.bytes_stream();
+                while let Some(item) = stream.next().await {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                            if let Some(s) = t.segments.get_mut(seg.index) {
+                                s.status = "paused".to_string();
+                            }
+                        }
+                        return;
+                    }
+                    match item {
+                        Ok(bytes) => {
+                            let offset = seg.current;
+                            let mut slice = bytes.as_ref();
+                            if use_range && seg.end >= seg.current {
+                                let max_write = (seg.end - seg.current + 1) as usize;
+                                if slice.len() > max_write {
+                                    slice = &slice[..max_write];
+                                }
+                            }
+                            #[cfg(windows)]
+                            let write_res = file.seek_write(slice, offset);
+                            #[cfg(not(windows))]
+                            let write_res: std::io::Result<usize> = Ok(slice.len());
+
+                            if let Ok(written) = write_res {
+                                seg.current += written as u64;
+                                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                    if !use_range && t.file_size == 0 {
+                                        // Unknown size single stream
+                                    }
+                                    if let Some(s) = t.segments.get_mut(seg.index) {
+                                        s.current = seg.current;
+                                    }
+                                }
+                                if use_range && seg.current > seg.end {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                t.error_message = e.to_string();
+                                if let Some(s) = t.segments.get_mut(seg.index) {
+                                    s.status = "error".to_string();
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                    if !use_range && t.file_size == 0 {
+                        t.file_size = seg.current;
+                        if let Some(s) = t.segments.get_mut(seg.index) {
+                            s.end = seg.current.saturating_sub(1);
+                        }
+                    }
+                    if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.status = "completed".to_string();
+                    }
+                }
+            }
+            Ok(resp) => {
+                let code = resp.status();
+                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                    t.error_message = format!("HTTP {}", code);
+                    if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.status = "error".to_string();
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                    t.error_message = e.to_string();
+                    if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.status = "error".to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    async fn run_media_task(&self, task_id: String, task: DownloadTask, stop_flag: Arc<AtomicBool>) {
+        let out_dir = Path::new(&task.save_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let _ = fs::create_dir_all(&out_dir);
+
+        let is_audio = task.format_id.contains("bestaudio") && !task.format_id.contains("video");
+        let fmt = if task.format_id.is_empty() || task.format_id == "prompt" {
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string()
+        } else {
+            task.format_id.clone()
+        };
+
+        let out_template = out_dir.join("%(title).120B.%(ext)s").to_string_lossy().to_string();
+        let mut args = vec![
+            "--newline".to_string(),
+            "--no-playlist".to_string(),
+            "-f".to_string(),
+            fmt,
+            "-o".to_string(),
+            out_template,
+        ];
+        if is_audio {
+            args.extend(["-x".to_string(), "--audio-format".to_string(), "mp3".to_string()]);
+        } else {
+            args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
+        }
+        args.push(task.original_url.clone());
+
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pct_re = regex::Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%").unwrap();
+                let dest_re = regex::Regex::new(r"\[(?:download|Merger|ExtractAudio)\]\s+(?:Destination:\s+|Merging formats into\s+\x22?)(.+?)\x22?$").unwrap();
+
+                if let Some(stdout) = child.stdout.take() {
+                    let mut reader = AsyncBufReader::new(stdout).lines();
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            let _ = child.kill().await;
+                            return;
+                        }
+                        if let Some(caps) = dest_re.captures(&line) {
+                            let dest = caps.get(1).unwrap().as_str().trim().trim_matches('"').to_string();
+                            if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                                t.save_path = dest.clone();
+                                t.filename = Path::new(&dest)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| t.filename.clone());
+                            }
+                        }
+                        if let Some(caps) = pct_re.captures(&line) {
+                            if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
+                                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                                    t.progress_pct = pct.min(100.0);
+                                }
+                                self.emit_tasks().await;
+                            }
+                        }
+                    }
+                }
+
+                match child.wait().await {
+                    Ok(status) if status.success() => {
+                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                            t.status = TaskStatus::Completed;
+                            t.progress_pct = 100.0;
+                            t.speed_bps = 0.0;
+                            if let Ok(meta) = fs::metadata(&t.save_path) {
+                                t.file_size = meta.len();
+                                t.downloaded_bytes = meta.len();
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                            if t.status != TaskStatus::Paused {
+                                t.status = TaskStatus::Error;
+                                t.error_message = "yt-dlp failed to download media stream.".to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    t.status = TaskStatus::Error;
+                    t.error_message = format!("Could not launch yt-dlp: {}", e);
+                }
+            }
+        }
+
+        self.save_state().await;
+        self.emit_tasks().await;
+    }
+
+    pub async fn probe_url(&self, url: &str) -> Result<(u64, bool, Option<String>, u64), String> {
+        let t0 = Instant::now();
+        let resp = self
+            .client
+            .head(url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let latency = t0.elapsed().as_millis() as u64;
+
+        let mut size = resp
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let mut resumable = resp
+            .headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_lowercase().contains("bytes"))
+            .unwrap_or(false);
+
+        let fname = resp
+            .headers()
+            .get(CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(Self::parse_content_disposition);
+
+        if size == 0 || !resumable {
+            if let Ok(r2) = self.client.get(url).header(RANGE, "bytes=0-0").send().await {
+                if r2.status().as_u16() == 206 {
+                    resumable = true;
+                    if let Some(cr) = r2.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
+                        if let Some((_, tot)) = cr.split_once('/') {
+                            if let Ok(n) = tot.trim().parse::<u64>() {
+                                size = n;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok((size, resumable, fname, latency))
+    }
+
+    pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args(["--dump-single-json", "--no-playlist", url]);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let formats = vec![
+            MediaFormat {
+                format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string(),
+                label: "Best Available Quality (Auto MP4)".to_string(),
+                ext: "mp4".to_string(),
+            },
+            MediaFormat {
+                format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]".to_string(),
+                label: "1080p Full HD (MP4)".to_string(),
+                ext: "mp4".to_string(),
+            },
+            MediaFormat {
+                format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]".to_string(),
+                label: "720p HD (MP4)".to_string(),
+                ext: "mp4".to_string(),
+            },
+            MediaFormat {
+                format_id: "bestaudio/best".to_string(),
+                label: "Audio Only (320kbps MP3)".to_string(),
+                ext: "mp3".to_string(),
+            },
+        ];
+
+        match cmd.output().await {
+            Ok(out) if out.status.success() => {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    let title = val["title"].as_str().unwrap_or("Media Video").to_string();
+                    let uploader = val["uploader"].as_str().unwrap_or("Unknown").to_string();
+                    let dur_sec = val["duration"].as_u64().unwrap_or(0);
+                    let duration = if dur_sec > 0 {
+                        format!("{}:{:02}", dur_sec / 60, dur_sec % 60)
+                    } else {
+                        "Unknown".to_string()
+                    };
+                    let thumbnail = val["thumbnail"].as_str().unwrap_or("").to_string();
+                    return MediaProbeResult {
+                        title,
+                        uploader,
+                        duration,
+                        thumbnail,
+                        formats,
+                        error: String::new(),
+                    };
+                }
+            }
+            _ => {}
+        }
+
+        MediaProbeResult {
+            title: "Video / Media Stream".to_string(),
+            uploader: String::new(),
+            duration: String::new(),
+            thumbnail: String::new(),
+            formats,
+            error: "Could not probe metadata; you can still download directly.".to_string(),
+        }
+    }
+
+    pub async fn compute_hashes(&self, task_id: &str) -> Result<(String, String), String> {
+        let path = {
+            let map = self.tasks.read().await;
+            map.get(task_id)
+                .map(|t| t.save_path.clone())
+                .ok_or_else(|| "Task not found".to_string())?
+        };
+
+        let (sha_hex, md5_hex) = tokio::task::spawn_blocking(move || -> Result<(String, String), String> {
+            let f = File::open(&path).map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(f);
+            let mut sha = Sha256::new();
+            let mut md5 = Md5::new();
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+                md5.update(&buf[..n]);
+            }
+            Ok((hex::encode(sha.finalize()), hex::encode(md5.finalize())))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+            t.sha256 = sha_hex.clone();
+            t.md5 = md5_hex.clone();
+        }
+        self.save_state().await;
+        self.emit_tasks().await;
+        Ok((sha_hex, md5_hex))
+    }
+
+    fn extract_filename_from_url(url: &str) -> String {
+        if let Ok(parsed) = url::Url::parse(url) {
+            if let Some(segs) = parsed.path_segments() {
+                if let Some(last) = segs.last() {
+                    if !last.is_empty() && last.contains('.') {
+                        return last.to_string();
+                    }
+                }
+            }
+        }
+        "download.bin".to_string()
+    }
+
+    fn parse_content_disposition(header: &str) -> Option<String> {
+        let re = regex::Regex::new(r#"filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?"#).ok()?;
+        re.captures(header)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().trim().to_string())
+    }
+}

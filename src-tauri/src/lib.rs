@@ -1,0 +1,297 @@
+pub mod bridge;
+pub mod engine;
+pub mod models;
+pub mod resolvers;
+pub mod updater;
+
+use engine::DownloadManager;
+use models::{AppSettings, DownloadTask, MediaProbeResult, UpdateInfo};
+use std::path::Path;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, State, WindowEvent,
+};
+
+#[tauri::command]
+async fn get_tasks(mgr: State<'_, DownloadManager>) -> Result<Vec<DownloadTask>, String> {
+    Ok(mgr.list_tasks().await)
+}
+
+#[tauri::command]
+async fn add_download(
+    mgr: State<'_, DownloadManager>,
+    url: String,
+    filename: Option<String>,
+    save_dir: Option<String>,
+    connections: Option<usize>,
+    format_id: Option<String>,
+) -> Result<DownloadTask, String> {
+    mgr.add_download(url, filename, save_dir, connections, format_id).await
+}
+
+#[tauri::command]
+async fn pause_task(mgr: State<'_, DownloadManager>, task_id: String) -> Result<(), String> {
+    mgr.pause_task(&task_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn resume_task(mgr: State<'_, DownloadManager>, task_id: String) -> Result<(), String> {
+    mgr.resume_task(&task_id).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_task(
+    mgr: State<'_, DownloadManager>,
+    task_id: String,
+    delete_file: bool,
+) -> Result<(), String> {
+    mgr.remove_task(&task_id, delete_file).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn pause_all(mgr: State<'_, DownloadManager>) -> Result<(), String> {
+    mgr.pause_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn resume_all(mgr: State<'_, DownloadManager>) -> Result<(), String> {
+    mgr.resume_all().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn compute_hashes(
+    mgr: State<'_, DownloadManager>,
+    task_id: String,
+) -> Result<(String, String), String> {
+    mgr.compute_hashes(&task_id).await
+}
+
+#[tauri::command]
+async fn probe_media(
+    mgr: State<'_, DownloadManager>,
+    url: String,
+) -> Result<MediaProbeResult, String> {
+    Ok(mgr.probe_media(&url).await)
+}
+
+#[tauri::command]
+fn extract_batch_urls(input: String, ext_filter: Option<String>) -> Vec<String> {
+    let mut results = Vec::new();
+    for line in input.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains('[') && trimmed.contains(']') && trimmed.contains('-') {
+            results.extend(resolvers::expand_pattern(trimmed));
+        }
+    }
+    if results.is_empty() {
+        results = resolvers::extract_urls_from_text(&input, ext_filter.as_deref());
+    }
+    results
+}
+
+#[tauri::command]
+fn open_file(path: String) -> Result<(), String> {
+    open::that(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    let target = if p.is_file() {
+        p.parent().unwrap_or(p)
+    } else {
+        p
+    };
+    open::that(target).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_settings(mgr: State<'_, DownloadManager>) -> Result<AppSettings, String> {
+    Ok(mgr.settings.read().await.clone())
+}
+
+#[tauri::command]
+async fn save_settings(
+    app: AppHandle,
+    mgr: State<'_, DownloadManager>,
+    settings: AppSettings,
+) -> Result<(), String> {
+    let dark = settings.theme_mode != "light";
+    mgr.save_settings(settings).await;
+    if let Some(win) = app.get_webview_window("main") {
+        apply_fluent_vibrancy(&win, dark);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_updates() -> Result<UpdateInfo, String> {
+    Ok(updater::check_for_updates().await)
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    installer_url: String,
+    installer_name: String,
+) -> Result<(), String> {
+    updater::download_and_install(installer_url, installer_name).await?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn window_minimize(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.minimize();
+    }
+}
+
+#[tauri::command]
+fn window_maximize(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_maximized().unwrap_or(false) {
+            let _ = win.unmaximize();
+        } else {
+            let _ = win.maximize();
+        }
+    }
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle, mgr: State<'_, DownloadManager>) {
+    let minimize = tauri::async_runtime::block_on(async {
+        mgr.settings.read().await.minimize_to_tray
+    });
+    if let Some(win) = app.get_webview_window("main") {
+        if minimize {
+            let _ = win.hide();
+        } else {
+            app.exit(0);
+        }
+    }
+}
+
+fn apply_fluent_vibrancy(win: &tauri::WebviewWindow, dark: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        if window_vibrancy::apply_mica(win, Some(dark)).is_err() {
+            let _ = window_vibrancy::apply_acrylic(
+                win,
+                Some(if dark { (18, 22, 34, 200) } else { (245, 247, 252, 210) }),
+            );
+        }
+    }
+    let _ = (win, dark);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mgr = DownloadManager::new();
+    let mgr_setup = mgr.clone();
+
+    tauri::Builder::default()
+        .manage(mgr.clone())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let mgr_async = mgr_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                mgr_async.set_app_handle(handle).await;
+                bridge::start_bridge_servers(mgr_async).await;
+            });
+
+            if let Some(win) = app.get_webview_window("main") {
+                let is_dark = tauri::async_runtime::block_on(async {
+                    mgr_setup.settings.read().await.theme_mode != "light"
+                });
+                apply_fluent_vibrancy(&win, is_dark);
+            }
+
+            // System Tray
+            let open_i = MenuItem::with_id(app, "open", "Open FalconDM", true, None::<&str>)?;
+            let resume_i = MenuItem::with_id(app, "resume_all", "Resume All", true, None::<&str>)?;
+            let pause_i = MenuItem::with_id(app, "pause_all", "Pause All", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Exit FalconDM", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &resume_i, &pause_i, &quit_i])?;
+
+            let mgr_menu = mgr_setup.clone();
+            let _tray = TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .menu(&menu)
+                .tooltip("FalconDM v3.0 — Fluent Glass")
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "resume_all" => {
+                        let m = mgr_menu.clone();
+                        tauri::async_runtime::spawn(async move { m.resume_all().await; });
+                    }
+                    "pause_all" => {
+                        let m = mgr_menu.clone();
+                        tauri::async_runtime::spawn(async move { m.pause_all().await; });
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::DoubleClick {
+                        button: MouseButton::Left,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let mgr = window.state::<DownloadManager>();
+                let minimize = tauri::async_runtime::block_on(async {
+                    mgr.settings.read().await.minimize_to_tray
+                });
+                if minimize {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_tasks,
+            add_download,
+            pause_task,
+            resume_task,
+            remove_task,
+            pause_all,
+            resume_all,
+            compute_hashes,
+            probe_media,
+            extract_batch_urls,
+            open_file,
+            open_folder,
+            get_settings,
+            save_settings,
+            check_updates,
+            install_update,
+            window_minimize,
+            window_maximize,
+            window_close,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running FalconDM v3.0");
+}

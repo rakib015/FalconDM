@@ -1,0 +1,181 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum TaskStatus {
+    Queued,
+    Downloading,
+    Paused,
+    Completed,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Segment {
+    pub index: usize,
+    pub start: u64,
+    pub end: u64,
+    pub current: u64,
+    pub status: String, // "pending" | "downloading" | "completed" | "error" | "paused"
+}
+
+impl Segment {
+    pub fn downloaded_bytes(&self) -> u64 {
+        self.current.saturating_sub(self.start).min(self.total_bytes())
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        if self.end >= self.start {
+            self.end - self.start + 1
+        } else {
+            0
+        }
+    }
+
+    pub fn progress_pct(&self) -> f64 {
+        let tot = self.total_bytes();
+        if tot == 0 {
+            if self.status == "completed" { 100.0 } else { 0.0 }
+        } else {
+            ((self.downloaded_bytes() as f64 / tot as f64) * 100.0).min(100.0)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadTask {
+    pub task_id: String,
+    pub url: String,
+    pub original_url: String,
+    pub mirrors: Vec<String>,
+    pub filename: String,
+    pub save_path: String,
+    pub category: String,
+    pub file_size: u64,
+    pub downloaded_bytes: u64,
+    pub progress_pct: f64,
+    pub speed_bps: f64,
+    pub eta_seconds: u64,
+    pub status: TaskStatus,
+    pub error_message: String,
+    pub num_connections: usize,
+    pub latency_ms: u64,
+    pub resumable: bool,
+    pub format_id: String,
+    pub sha256: String,
+    pub md5: String,
+    pub segments: Vec<Segment>,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub default_download_dir: String,
+    pub default_threads: usize,
+    pub max_concurrent_tasks: usize,
+    pub theme_mode: String, // "dark" | "light"
+    pub github_acceleration_enabled: bool,
+    pub huggingface_acceleration_enabled: bool,
+    pub auto_speed_optimizer: bool,
+    pub auto_check_updates: bool,
+    pub minimize_to_tray: bool,
+    pub skipped_update_version: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let dl_dir = dirs::download_dir()
+            .unwrap_or_else(|| PathBuf::from("C:\\Downloads"))
+            .join("FalconDM");
+        Self {
+            default_download_dir: dl_dir.to_string_lossy().to_string(),
+            default_threads: 16,
+            max_concurrent_tasks: 3,
+            theme_mode: "dark".to_string(),
+            github_acceleration_enabled: true,
+            huggingface_acceleration_enabled: true,
+            auto_speed_optimizer: true,
+            auto_check_updates: true,
+            minimize_to_tray: true,
+            skipped_update_version: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub has_update: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub release_name: String,
+    pub release_notes: String,
+    pub html_url: String,
+    pub installer_url: String,
+    pub installer_name: String,
+    pub installer_size: u64,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaFormat {
+    pub format_id: String,
+    pub label: String,
+    pub ext: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaProbeResult {
+    pub title: String,
+    pub uploader: String,
+    pub duration: String,
+    pub thumbnail: String,
+    pub formats: Vec<MediaFormat>,
+    pub error: String,
+}
+
+pub fn detect_category(filename: &str, url: &str) -> String {
+    let lower = filename.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "m4v" => "Video".to_string(),
+        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" => "Audio".to_string(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "svg" | "bmp" | "avif" => "Image".to_string(),
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso" | "zst" => "Compressed".to_string(),
+        "pdf" | "epub" | "docx" | "doc" | "xlsx" | "pptx" | "txt" | "md" => "Document".to_string(),
+        "exe" | "msi" | "apk" | "dmg" | "deb" | "rpm" | "bin" | "safetensors" => "Program".to_string(),
+        _ => {
+            let u = url.to_lowercase();
+            if is_media_site(&u) {
+                "Video".to_string()
+            } else {
+                "General".to_string()
+            }
+        }
+    }
+}
+
+pub fn is_media_site(url: &str) -> bool {
+    let u = url.to_lowercase();
+    const MEDIA_HOSTS: &[&str] = &[
+        "youtube.com", "youtu.be", "facebook.com", "fb.watch", "tiktok.com",
+        "instagram.com", "twitter.com", "x.com", "reddit.com", "vimeo.com",
+        "twitch.tv", "soundcloud.com", "dailymotion.com", "bilibili.com",
+    ];
+    MEDIA_HOSTS.iter().any(|h| u.contains(h))
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' | '\t' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "download.bin".to_string()
+    } else {
+        trimmed.chars().take(140).collect()
+    }
+}

@@ -1,7 +1,7 @@
 #define MyAppName "FalconDM"
-#define MyAppVersion "2.8.4"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "FalconDM Community"
-#define MyAppURL "https://falcondm.local"
+#define MyAppURL "https://github.com/rakib015/FalconDM"
 #define MyAppExeName "FalconDM.exe"
 
 [Setup]
@@ -17,7 +17,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=dist_installer
-OutputBaseFilename=FalconDM-Setup-v2.8.4
+OutputBaseFilename=FalconDM-Setup-v3.0.0
 SetupIconFile=assets\icon.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -34,7 +34,7 @@ Name: "autostart"; Description: "Launch FalconDM automatically on Windows startu
 Name: "browserintegration"; Description: "Register browser integration (Chrome, Edge, Firefox, Brave, Opera)"; GroupDescription: "Browser Integration:"; Flags: checkedonce
 
 [Files]
-Source: "dist\FalconDM\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "src-tauri\target\release\falcondm.exe"; DestDir: "{app}"; DestName: "FalconDM.exe"; Flags: ignoreversion
 Source: "browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "install_extension.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install_extension.ps1"; DestDir: "{app}"; Flags: ignoreversion
