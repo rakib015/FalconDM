@@ -19,6 +19,11 @@ async fn get_tasks(mgr: State<'_, DownloadManager>) -> Result<Vec<DownloadTask>,
 }
 
 #[tauri::command]
+async fn take_pending_prompts(mgr: State<'_, DownloadManager>) -> Result<Vec<serde_json::Value>, String> {
+    Ok(mgr.take_pending_prompts().await)
+}
+
+#[tauri::command]
 async fn add_download(
     mgr: State<'_, DownloadManager>,
     url: String,
@@ -314,6 +319,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_tasks,
+            take_pending_prompts,
             add_download,
             pause_task,
             resume_task,

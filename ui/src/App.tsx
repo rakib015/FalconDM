@@ -112,61 +112,81 @@ export default function App() {
       })
       .catch(() => {});
 
+    const openIncomingPrompt = async (p: { url: string; filename?: string; format_id?: string; is_media?: boolean }) => {
+      const currentSettings = await invoke<AppSettings>("get_settings").catch(() => null);
+      const defaultDir = currentSettings?.default_download_dir || "";
+      const defaultThreads = currentSettings?.default_threads || 16;
+      const isMedia = Boolean(p.is_media);
+      const defaultFmt =
+        p.format_id && p.format_id.trim()
+          ? p.format_id
+          : isMedia
+            ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+            : "";
+
+      setConfirmPrompt({
+        url: p.url,
+        filename: p.filename || "",
+        saveDir: defaultDir,
+        formatId: defaultFmt,
+        connections: defaultThreads,
+        isMedia,
+        probing: isMedia,
+        probe: null,
+      });
+
+      if (isMedia) {
+        invoke<MediaProbeResult>("probe_media", { url: p.url })
+          .then((res) => {
+            setConfirmPrompt((prev) =>
+              prev && prev.url === p.url
+                ? {
+                    ...prev,
+                    probing: false,
+                    probe: res,
+                    filename:
+                      res.title && res.title !== "Video / Media Stream"
+                        ? `${res.title}.mp4`
+                        : prev.filename,
+                  }
+                : prev
+            );
+          })
+          .catch(() => {
+            setConfirmPrompt((prev) =>
+              prev && prev.url === p.url ? { ...prev, probing: false } : prev
+            );
+          });
+      }
+    };
+
+    const flushPendingPrompts = () => {
+      invoke<Array<{ url: string; filename?: string; format_id?: string; is_media?: boolean }>>("take_pending_prompts")
+        .then((list) => {
+          if (list && list.length > 0) {
+            openIncomingPrompt(list[list.length - 1]);
+          }
+        })
+        .catch(() => {});
+    };
+
+    flushPendingPrompts();
+    window.addEventListener("focus", flushPendingPrompts);
+    document.addEventListener("visibilitychange", flushPendingPrompts);
+
     const unlisten = listen<DownloadTask[]>("tasks-updated", (ev) => {
       setTasks(ev.payload);
     });
     const unlistenIncoming = listen<{ url: string; filename?: string; format_id?: string; is_media?: boolean }>(
       "incoming-download",
-      async (ev) => {
-        const p = ev.payload;
-        const currentSettings = await invoke<AppSettings>("get_settings").catch(() => null);
-        const defaultDir = currentSettings?.default_download_dir || "";
-        const defaultThreads = currentSettings?.default_threads || 16;
-        const isMedia = Boolean(p.is_media);
-        const defaultFmt =
-          p.format_id && p.format_id.trim()
-            ? p.format_id
-            : isMedia
-              ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
-              : "";
-
-        setConfirmPrompt({
-          url: p.url,
-          filename: p.filename || "",
-          saveDir: defaultDir,
-          formatId: defaultFmt,
-          connections: defaultThreads,
-          isMedia,
-          probing: isMedia,
-          probe: null,
-        });
-
-        if (isMedia) {
-          invoke<MediaProbeResult>("probe_media", { url: p.url })
-            .then((res) => {
-              setConfirmPrompt((prev) =>
-                prev && prev.url === p.url
-                  ? {
-                      ...prev,
-                      probing: false,
-                      probe: res,
-                      filename:
-                        res.title && res.title !== "Video / Media Stream"
-                          ? `${res.title}.mp4`
-                          : prev.filename,
-                    }
-                  : prev
-              );
-            })
-            .catch(() => {
-              setConfirmPrompt((prev) =>
-                prev && prev.url === p.url ? { ...prev, probing: false } : prev
-              );
-            });
-        }
+      (ev) => {
+        invoke("take_pending_prompts").catch(() => {});
+        openIncomingPrompt(ev.payload);
       }
     );
     return () => {
+      window.removeEventListener("focus", flushPendingPrompts);
+      document.removeEventListener("visibilitychange", flushPendingPrompts);
       unlisten.then((fn) => fn());
       unlistenIncoming.then((fn) => fn());
     };

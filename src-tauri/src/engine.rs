@@ -31,6 +31,7 @@ pub struct DownloadManager {
     pub state_path: PathBuf,
     pub settings_path: PathBuf,
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
+    pub pending_prompts: Arc<RwLock<Vec<serde_json::Value>>>,
 }
 
 impl DownloadManager {
@@ -76,6 +77,7 @@ impl DownloadManager {
             state_path,
             settings_path,
             app_handle: Arc::new(RwLock::new(None)),
+            pending_prompts: Arc::new(RwLock::new(Vec::new())),
         }
     }
 
@@ -108,27 +110,33 @@ impl DownloadManager {
         filename: Option<String>,
         format_id: Option<String>,
     ) -> bool {
+        let is_media = is_media_site(&url)
+            || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
+        let payload = serde_json::json!({
+            "url": url,
+            "filename": filename.unwrap_or_default(),
+            "format_id": format_id.unwrap_or_default(),
+            "is_media": is_media,
+        });
+        self.pending_prompts.write().await.push(payload.clone());
+
         if let Some(handle) = self.app_handle.read().await.as_ref() {
-            let is_media = is_media_site(&url)
-                || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
-            let payload = serde_json::json!({
-                "url": url,
-                "filename": filename.unwrap_or_default(),
-                "format_id": format_id.unwrap_or_default(),
-                "is_media": is_media,
-            });
-            if handle.emit("incoming-download", payload).is_ok() {
-                if let Some(win) = handle.get_webview_window("main") {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_always_on_top(true);
-                    let _ = win.set_focus();
-                    let _ = win.set_always_on_top(false);
-                }
-                return true;
+            let _ = handle.emit("incoming-download", payload);
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_always_on_top(true);
+                let _ = win.set_focus();
+                let _ = win.set_always_on_top(false);
             }
+            return true;
         }
         false
+    }
+
+    pub async fn take_pending_prompts(&self) -> Vec<serde_json::Value> {
+        let mut q = self.pending_prompts.write().await;
+        std::mem::take(&mut *q)
     }
 
     pub async fn save_state(&self) {

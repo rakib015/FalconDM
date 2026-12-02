@@ -31,6 +31,21 @@ async fn download_post_handler(
     State(mgr): State<DownloadManager>,
     Json(payload): Json<IncomingDownload>,
 ) -> Json<Value> {
+    if let Some(dir) = mgr.state_path.parent() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("bridge.log"))
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{}] POST /download url={} filename={:?}", ts, payload.url, payload.filename);
+        }
+    }
+
     if mgr
         .prompt_incoming_download(
             payload.url.clone(),
