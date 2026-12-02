@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="assets/logo.png" alt="FalconDM Logo" width="170"/>
+  <img src="assets/logo.png" alt="FalconDM Logo" width="160"/>
   <h1>FalconDM v3.0 — Fluent Glass</h1>
-  <p><strong>Rebuilt in Rust + Tauri v2 • Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
-  <p>Powered by a zero-copy <code>tokio</code> 32-stream HTTP engine, Windows 11 Mica/Acrylic Fluent Glass UI, 1,000+ site media extraction, and global edge mirror acceleration.</p>
+  <p><strong>Native Rust + Tauri v2 Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
+  <p>Zero-copy <code>tokio</code> 32-stream HTTP engine, Windows 11 Mica/Acrylic Fluent Glass UI, 1,000+ site media extraction, and global edge mirror acceleration.</p>
 
   <p>
     <a href="https://github.com/rakib015/FalconDM/releases/latest">
@@ -16,6 +16,10 @@
     </a>
     <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-ea580c?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + Tauri v2"/>
     <img src="https://img.shields.io/badge/UI-Fluent%20Glass%20(Mica)-0ea5e9?style=for-the-badge" alt="Fluent Glass"/>
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11"/>
+    <a href="https://github.com/rakib015">
+      <img src="https://img.shields.io/badge/Author-MOTAVAI-8b5cf6?style=for-the-badge" alt="Author MOTAVAI"/>
+    </a>
   </p>
 
   <p>
@@ -25,21 +29,22 @@
     <a href="#-architecture">Architecture</a> •
     <a href="#-browser-extension">Browser Extension</a> •
     <a href="#-development--building">Development</a> •
-    <a href="#-faq">FAQ</a>
+    <a href="#-faq">FAQ</a> •
+    <a href="#-author">Author</a>
   </p>
 </div>
 
 ---
 
 <div align="center">
-  <img src="assets/ui_preview.png" alt="FalconDM Desktop Dashboard" width="92%"/>
+  <img src="assets/ui_preview.png" alt="FalconDM v3.0 Fluent Glass Dashboard" width="92%"/>
 </div>
 
 ---
 
 ## ⬇️ Installation
 
-Choose the option that fits your workflow:
+Choose the package that fits your setup:
 
 | Method | Target | Download / Command |
 |---|---|---|
@@ -48,7 +53,7 @@ Choose the option that fits your workflow:
 | **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
 | **From Source** | Windows 10 / 11 (Rust + Node.js / pnpm) | `git clone https://github.com/rakib015/FalconDM.git` |
 
-> **Automatic Updates:** FalconDM checks GitHub Releases automatically on startup (or anytime via **Tools → Check for Updates...**) and applies updates in-place with one click.
+> **Built-In Auto-Updater:** FalconDM automatically checks GitHub Releases on startup (or anytime via the **Check for Updates** button in the top bar) and installs new releases in-place.
 
 ---
 
@@ -78,13 +83,13 @@ Choose the option that fits your workflow:
         <li><strong>32-Stream Segmentation:</strong> Splits resumable files into concurrent byte-range streams with automatic fallback for single-stream hosts.</li>
         <li><strong>Zero-Lock Disk I/O:</strong> Writes directly to pre-allocated byte offsets without thread lock contention.</li>
         <li><strong>Auto-Speed Optimizer:</strong> Probes TTFB latency and file size to scale thread counts automatically.</li>
-        <li><strong>Resilient TLS &amp; Stream Recovery:</strong> Handles missing Content-Length streams and automatic certificate fallback for media streams.</li>
+        <li><strong>Resilient Stream Recovery:</strong> Handles unknown-size streams, <code>HEAD</code>-to-<code>GET</code> range fallback, and automatic TLS certificate recovery for media streams.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
       <h3>🎬 Universal Media &amp; Link Grabber</h3>
       <ul>
-        <li><strong>1,000+ Platforms:</strong> Grab MP4 video (1080p / Best Quality) or extract 320kbps MP3 audio from YouTube, Facebook Reels, Instagram, TikTok, X, and more.</li>
+        <li><strong>1,000+ Platforms:</strong> Grab MP4 video (Best Quality / 1080p / 720p) or extract 320kbps MP3 audio from YouTube, Facebook Reels, Instagram, TikTok, X, and more.</li>
         <li><strong>Shadow DOM Video Overlay:</strong> Host-isolated browser button with active-media detection, quality picker, and drag repositioning.</li>
         <li><strong>Smart Batch &amp; Link Extractor:</strong> Expand <code>[01-20]</code> ranges or extract &amp; deduplicate URLs from any pasted text block.</li>
         <li><strong>Automatic Media Probe:</strong> Inspects title, duration, uploader, and available formats before starting the download.</li>
@@ -102,22 +107,22 @@ Choose the option that fits your workflow:
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🛡️ Modern UX &amp; Security Suite</h3>
+      <h3>🛡️ Fluent Glass UX &amp; Security</h3>
       <ul>
-        <li><strong>Fluent Glass Interface:</strong> Native Windows 11 Mica/Acrylic window with Dark Glass and Light Glass modes.</li>
-        <li><strong>Slide-Over Task Inspector:</strong> View Task Details, inline multi-segment progress, Copy URL, and Open Folder.</li>
-        <li><strong>Multi-Select Queue Control:</strong> Bulk Start, Pause, Delete, and instant category filtering.</li>
-        <li><strong>Integrity &amp; Updates:</strong> Real-time SHA-256/MD5 checksum verification and one-click GitHub Releases auto-updater.</li>
+        <li><strong>Windows 11 Fluent Glass:</strong> Native Mica/Acrylic translucency with instant Dark Glass and Light Glass switching.</li>
+        <li><strong>Slide-Over Task Inspector:</strong> Inspect task details, inline multi-segment progress, Copy URL, Open File, and Open Folder.</li>
+        <li><strong>Queue &amp; Tray Controls:</strong> Bulk Pause/Resume, category &amp; status filtering, and Windows System Tray background operation.</li>
+        <li><strong>Integrity &amp; Updates:</strong> Real-time SHA-256 / MD5 verification and one-click GitHub Releases auto-updater.</li>
       </ul>
     </td>
   </tr>
 </table>
 
 <details>
-<summary><strong>🔌 Additional Power Features (Click to expand)</strong></summary>
+<summary><strong>🔌 Local Bridge &amp; Tray Highlights (Click to expand)</strong></summary>
 
-- **Universal Local Bridge**: Exposes REST endpoints on `:9666` (FalconDM Bridge) and `:15151` (AB DM compatibility) for browser extensions.
-- **Native System Tray**: Minimize to the Windows System Tray with instant Show/Hide, Pause All, and Resume All actions while keeping browser interception active.
+- **Universal Local Bridge**: Exposes REST endpoints on `127.0.0.1:9666` (FalconDM Bridge) and `127.0.0.1:15151` (AB DM compatibility) for seamless browser extension handoff.
+- **Native System Tray**: Minimize to the Windows System Tray with Show/Hide, Pause All, and Resume All actions while keeping browser interception active.
 
 </details>
 
@@ -129,27 +134,25 @@ Choose the option that fits your workflow:
 flowchart LR
     subgraph Sources["Inputs & Integrations"]
         EXT["Browser Extension\n(Shadow DOM Grabber)"]
-        CLIP["Clipboard Sniffer"]
-        WEB["Local HTTP Bridge\n(:9666 / :15151)"]
-        GUI["Fluent Glass UI\n(Tauri v2 + React)"]
+        UI["Fluent Glass UI\n(Tauri v2 + React)"]
+        BRIDGE["Local HTTP Bridge\n(:9666 / :15151)"]
     end
 
-    subgraph Core["FalconDM Core Engine"]
+    subgraph Core["FalconDM Rust Core"]
         RES["Host & Link Resolvers\n(GitHub/HF Mirrors, GDrive, arXiv, Legacy)"]
-        MEDIA["Media & Torrent Engines\n(yt-dlp, DHT/PEX, Site Crawler)"]
-        SCHED["Queue Scheduler & Auto-Speed Optimizer"]
-        HTTP["32-Stream HTTP Engine\n(Dynamic Splitter + Stall Auto-Kick)"]
+        SCHED["DownloadManager\n(Queue, State & Auto-Speed Optimizer)"]
+        HTTP["32-Stream HTTP Engine\n(tokio + reqwest + Range Fallback)"]
+        MEDIA["Universal Media Grabber\n(yt-dlp + ffmpeg + SSL Recovery)"]
     end
 
     subgraph Output["Output & Verification"]
         DISK["Zero-Copy Sparse Disk I/O"]
-        SEC["SHA-256 / MD5 Verifier\n& Windows Defender Scan"]
+        SEC["SHA-256 / MD5\nChecksum Verifier"]
     end
 
-    EXT --> WEB
-    WEB --> SCHED
-    CLIP --> SCHED
-    GUI --> SCHED
+    EXT --> BRIDGE
+    BRIDGE --> SCHED
+    UI --> SCHED
     SCHED --> RES
     RES --> HTTP
     SCHED --> MEDIA
@@ -164,35 +167,32 @@ flowchart LR
 
 FalconDM includes a free Manifest V3 extension for **Chrome, Edge, Brave, Opera, Vivaldi, Arc, and Firefox**:
 
-1. Run **`install_extension.bat`** (or open **Tools → Browser Extension Setup** inside FalconDM) to register the Native Messaging Host and copy the extension path.
+1. Run **`install_extension.bat`** (included in the FalconDM installation folder) to register the Native Messaging Host and copy the extension path.
 2. Open **`chrome://extensions`** (or `edge://extensions` / `brave://extensions`).
-3. Toggle **Developer mode** **ON** (top-right) — **keep Developer mode ON** so your browser retains the unpacked extension after closing.
-4. Click **Load unpacked** (top-left), select the permanent `browser_extension` folder (e.g. `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension`), and press **Enter**.
+3. Toggle **Developer mode** **ON** (top-right) — **keep Developer mode ON** so your browser retains the unpacked extension after restarting.
+4. Click **Load unpacked** (top-left), select `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension`, and press **Enter**.
 
-> **Shortcuts in Browser:** Hold **`Alt` + Click** on any link to bypass FalconDM and download natively. Drag the floating video download button anywhere on the player to reposition it.
-
----
-
-## ⌨️ Keyboard Shortcuts
-
-| Shortcut | Action | Shortcut | Action |
-|---|---|---|---|
-| `Ctrl + N` | New Download | `Space` | Quick Look Preview |
-| `Ctrl + V` | Paste Clipboard URL | `Delete` | Remove Selected Task(s) |
-| `Ctrl + F` | Focus Search Bar | `Alt + Up / Down` | Move Task in Queue |
-| `Ctrl + A` | Select All Tasks | `Ctrl + G` | Toggle Mirror Acceleration |
+> **Browser Tips:** Hold **`Alt` + Click** on any download link to bypass FalconDM and use your browser's native downloader. Drag the floating video grabber button anywhere on a player to reposition it.
 
 ---
 
 ## 🛠️ Development & Building
 
+### Prerequisites
+- **Rust** (stable toolchain, e.g. `x86_64-pc-windows-gnu` or `msvc`)
+- **Node.js 20+** & **pnpm**
+- **yt-dlp** & **ffmpeg** on `PATH` (for media stream grabbing)
+- **Inno Setup 6** *(optional, for building the Windows installer)*
+
+### Build Commands
+
 ```powershell
-# 1. Clone & install frontend dependencies
+# 1. Clone the repository & install frontend dependencies
 git clone https://github.com/rakib015/FalconDM.git
 cd FalconDM
 pnpm --dir ui install
 
-# 2. Build the React frontend & compile the Rust + Tauri v2 binary
+# 2. Build the React frontend & compile the Rust + Tauri v2 release binary
 pnpm --dir ui build
 cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
 
@@ -201,7 +201,7 @@ cargo tauri dev
 ```
 
 <details>
-<summary><strong>📁 Project Structure &amp; Build Commands</strong></summary>
+<summary><strong>📁 Project Structure</strong></summary>
 
 ```text
 FalconDM/
@@ -210,13 +210,6 @@ FalconDM/
 ├── browser_extension/          # Manifest V3 extension (Shadow DOM grabber + sniffer popup)
 ├── assets/                     # Logo, icons, and UI preview
 └── setup.iss                   # Inno Setup 6 Windows installer script
-```
-
-**Build Windows Installer & Extension Packages:**
-```powershell
-pnpm --dir ui build
-cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
-# Compile setup.iss using Inno Setup 6 (ISCC.exe)
 ```
 
 </details>
@@ -228,24 +221,26 @@ cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/cust
 <details>
 <summary><strong>Why did Chrome remove the extension after I closed the browser?</strong></summary>
 
-Chrome requires **Developer mode** to stay **ON** for unpacked extensions, and requires loading from an **extracted permanent folder** (never drag-and-drop the `.zip` file directly onto `chrome://extensions`). Load `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension` via **Load unpacked** and leave Developer mode enabled.
+Chrome requires **Developer mode** to stay **ON** for unpacked extensions, and requires loading from an **extracted permanent folder** (never drag-and-drop a `.zip` file directly onto `chrome://extensions`). Load `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension` via **Load unpacked** and leave Developer mode enabled.
 </details>
 
 <details>
 <summary><strong>How do I keep FalconDM running in the background?</strong></summary>
 
-Enable **Minimize to Tray** in Settings. Closing the window keeps FalconDM running quietly in the Windows System Tray with `:9666` / `:15151` browser interception active.
+Enable **Minimize to Tray** in Settings. Closing the main window keeps FalconDM running quietly in the Windows System Tray with `:9666` / `:15151` browser interception active.
 </details>
-
----
 
 ---
 
 ## 👤 Author
 
-**MOTAVAI** — [@rakib015](https://github.com/rakib015)
-
 <div align="center">
-  <p>Crafted by <a href="https://github.com/rakib015"><strong>MOTAVAI</strong></a></p>
+  <a href="https://github.com/rakib015">
+    <img src="assets/github_avatar.png" alt="MOTAVAI" width="72" style="border-radius: 50%;"/>
+  </a>
+  <h3>MOTAVAI</h3>
+  <p>
+    <a href="https://github.com/rakib015"><strong>github.com/rakib015</strong></a>
+  </p>
   <p>If FalconDM saves you time, consider giving the repository a ⭐ on <a href="https://github.com/rakib015/FalconDM">GitHub</a>.</p>
 </div>
