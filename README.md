@@ -240,6 +240,6 @@ Enable **Minimize to Tray** in Settings. Closing the window keeps FalconDM runni
 ---
 
 <div align="center">
-  <p>Built with ❤️ by <a href="https://github.com/rakib015"><strong>MotaVai</strong></a></p>
+  <p>Built with ❤️ by <a href="https://github.com/rakib015"><strong>MOTAVAI</strong></a></p>
   <p>If FalconDM saves you time, consider giving the repository a ⭐ on <a href="https://github.com/rakib015/FalconDM">GitHub</a>.</p>
 </div>
