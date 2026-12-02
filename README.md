@@ -54,16 +54,16 @@ Choose the option that fits your workflow:
 
 ## 📊 Comparison
 
-| Feature | Internet Download Manager (IDM) | FalconDM |
+| Feature | Internet Download Manager (IDM) | FalconDM v3.0 |
 |---|---|---|
 | **Cost & License** | $24.95 Paid Trialware | **100% Free & Open Source** |
-| **Multi-Threaded Engine** | Up to 32 Connections | **Up to 32 Connections + Dynamic Segment Splitting** |
+| **Core Runtime** | Legacy C++ (Windows-only) | **Native Rust (`tokio` + `reqwest`) + Tauri v2** |
+| **Multi-Threaded Engine** | Up to 32 Connections | **Up to 32 Concurrent Byte-Range Streams** |
 | **Disk Assembly** | Post-download merge step | **Zero-Copy Sparse Offset Writes (Instant)** |
-| **Video & Audio Grabber** | Basic stream capture | **1,000+ Sites (4K/60fps MP4, 320k MP3, FLAC, `.srt`)** |
+| **Video & Audio Grabber** | Basic stream capture | **1,000+ Sites (`yt-dlp` + `ffmpeg`, MP4 / 320k MP3)** |
 | **GitHub & AI Model Mirrors** | Not supported | **Built-in `gh-proxy`, `ghfast`, & `hf-mirror` Failover** |
-| **BitTorrent & Magnet** | Not supported | **Full DHT / PEX / Tier-1 Tracker Engine** |
-| **Browser Integration** | Proprietary extension | **Shadow DOM Grabber + Local Bridge (`:9666`) + aria2 RPC (`:6800`)** |
-| **Integrity & Security** | Not supported | **Real-Time SHA-256 / MD5 Verifier + Windows Defender Scan** |
+| **Browser Integration** | Proprietary extension | **Shadow DOM Grabber + Local Bridge (`:9666` / `:15151`)** |
+| **Integrity Verification** | Not supported | **Built-in SHA-256 & MD5 Checksum Verifier** |
 | **Desktop Interface** | Legacy Windows XP/7 UI | **Windows 11 Fluent Glass (Mica/Acrylic), Dark/Light Mode, Slide-Over Inspector** |
 
 ---
@@ -75,19 +75,19 @@ Choose the option that fits your workflow:
     <td width="50%" valign="top">
       <h3>⚡ Turbo Multi-Threaded Engine</h3>
       <ul>
-        <li><strong>32-Stream Segmentation:</strong> Splits files into concurrent byte ranges and dynamically halves the slowest chunk when other threads finish early.</li>
+        <li><strong>32-Stream Segmentation:</strong> Splits resumable files into concurrent byte-range streams with automatic fallback for single-stream hosts.</li>
         <li><strong>Zero-Lock Disk I/O:</strong> Writes directly to pre-allocated byte offsets without thread lock contention.</li>
-        <li><strong>Auto-Speed Optimizer:</strong> Probes TTFB latency to scale thread counts (<code>8</code> / <code>16</code> / <code>32</code>) to your connection.</li>
-        <li><strong>Stall Auto-Kick:</strong> Detects hung CDN sockets (0 KB/s for 8s) and reconnects seamlessly.</li>
+        <li><strong>Auto-Speed Optimizer:</strong> Probes TTFB latency and file size to scale thread counts automatically.</li>
+        <li><strong>Resilient TLS &amp; Stream Recovery:</strong> Handles missing Content-Length streams and automatic certificate fallback for media streams.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🎬 Universal Media &amp; Site Grabber</h3>
+      <h3>🎬 Universal Media &amp; Link Grabber</h3>
       <ul>
-        <li><strong>1,000+ Platforms:</strong> Grab 4K/60fps MP4, 1080p, or extract MP3/FLAC &amp; <code>.srt</code> subtitles from YouTube, Facebook Reels, Instagram, TikTok, X, and Reddit.</li>
-        <li><strong>Shadow DOM Video Overlay:</strong> Host-isolated browser button with active-media scoring, quality picker, and drag repositioning.</li>
-        <li><strong>Recursive Site Crawler:</strong> Multi-depth crawler with concurrent <code>HEAD</code> size probing and wildcard filters.</li>
-        <li><strong>Smart Link Extractor:</strong> Expand <code>[01-20]</code> ranges or extract &amp; deduplicate URLs from any pasted text block.</li>
+        <li><strong>1,000+ Platforms:</strong> Grab MP4 video (1080p / Best Quality) or extract 320kbps MP3 audio from YouTube, Facebook Reels, Instagram, TikTok, X, and more.</li>
+        <li><strong>Shadow DOM Video Overlay:</strong> Host-isolated browser button with active-media detection, quality picker, and drag repositioning.</li>
+        <li><strong>Smart Batch &amp; Link Extractor:</strong> Expand <code>[01-20]</code> ranges or extract &amp; deduplicate URLs from any pasted text block.</li>
+        <li><strong>Automatic Media Probe:</strong> Inspects title, duration, uploader, and available formats before starting the download.</li>
       </ul>
     </td>
   </tr>
@@ -239,7 +239,13 @@ Enable **Minimize to Tray** in Settings. Closing the window keeps FalconDM runni
 
 ---
 
+---
+
+## 👤 Author
+
+**MOTAVAI** — [@rakib015](https://github.com/rakib015)
+
 <div align="center">
-  <p>Built with ❤️ by <a href="https://github.com/rakib015"><strong>MOTAVAI</strong></a></p>
+  <p>Crafted by <a href="https://github.com/rakib015"><strong>MOTAVAI</strong></a></p>
   <p>If FalconDM saves you time, consider giving the repository a ⭐ on <a href="https://github.com/rakib015/FalconDM">GitHub</a>.</p>
 </div>
