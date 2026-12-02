@@ -637,7 +637,7 @@ export default function App() {
               <button className="icon-mini" onClick={() => setConfirmPrompt(null)}><X size={13} /></button>
             </div>
 
-            <div className="popup-url-box">{confirmPrompt.url}</div>
+            <div className="popup-url-box" title={confirmPrompt.url}>{confirmPrompt.url}</div>
 
             <label style={{ fontSize: 12 }}>
               File Name:
@@ -699,19 +699,21 @@ export default function App() {
                 </select>
               </label>
             ) : (
-              <label style={{ fontSize: 12 }}>
-                Connections:
-                <select
-                  className="input"
-                  style={{ marginTop: 4 }}
-                  value={confirmPrompt.connections}
-                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, connections: Number(e.target.value) })}
-                >
+              <div style={{ fontSize: 12 }}>
+                <span style={{ color: "var(--text-secondary)" }}>Connections:</span>
+                <div className="seg-pills">
                   {[1, 4, 8, 16, 32].map((n) => (
-                    <option key={n} value={n}>{n} Streams</option>
+                    <button
+                      key={n}
+                      type="button"
+                      className={`seg-pill-btn ${confirmPrompt.connections === n ? "active" : ""}`}
+                      onClick={() => setConfirmPrompt({ ...confirmPrompt, connections: n })}
+                    >
+                      {n} {n === 1 ? "Stream" : "Streams"}
+                    </button>
                   ))}
-                </select>
-              </label>
+                </div>
+              </div>
             )}
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
@@ -867,20 +869,19 @@ export default function App() {
               value={addInput}
               onChange={(e) => setAddInput(e.target.value)}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Connections:
-                <select
-                  className="input"
-                  style={{ width: 90, marginLeft: 8, padding: "5px 8px" }}
-                  value={addConnections}
-                  onChange={(e) => setAddConnections(Number(e.target.value))}
-                >
-                  {[4, 8, 16, 32].map((n) => (
-                    <option key={n} value={n}>{n} Streams</option>
-                  ))}
-                </select>
-              </label>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div className="seg-pills" style={{ marginTop: 0, flex: 1 }}>
+                {[4, 8, 16, 32].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`seg-pill-btn ${addConnections === n ? "active" : ""}`}
+                    onClick={() => setAddConnections(n)}
+                  >
+                    {n}x
+                  </button>
+                ))}
+              </div>
               <button className="btn btn-primary" onClick={handleAddSubmit}>Start Download</button>
             </div>
           </div>

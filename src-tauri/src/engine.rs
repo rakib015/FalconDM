@@ -13,7 +13,7 @@ use std::io::{BufReader, Read};
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -448,6 +448,10 @@ impl DownloadManager {
             let seg_list = {
                 self.tasks.read().await.get(&task_id).map(|t| t.segments.clone()).unwrap_or_default()
             };
+            let seg_progress: Vec<Arc<AtomicU64>> = seg_list
+                .iter()
+                .map(|s| Arc::new(AtomicU64::new(s.current)))
+                .collect();
 
             let mut handles = Vec::new();
             for seg in seg_list {
@@ -461,42 +465,57 @@ impl DownloadManager {
                 let tid = task_id.clone();
                 let flag = stop_flag.clone();
                 let multi = probed_resumable && probed_size > 0 && final_conns > 1;
+                let atomic_cur = seg_progress[seg.index].clone();
 
                 let h = tokio::spawn(async move {
-                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag).await;
+                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag, atomic_cur).await;
                 });
                 handles.push(h);
             }
 
-            // Progress & speed monitor loop
+            // Lock-free progress & speed monitor loop (200ms cadence)
             let mut last_bytes = self.tasks.read().await.get(&task_id).map(|t| t.downloaded_bytes).unwrap_or(0);
             let mut last_tick = Instant::now();
+            let mut smooth_speed = 0.0_f64;
             loop {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
 
                 let now = Instant::now();
-                let dt = now.duration_since(last_tick).as_secs_f64().max(0.1);
+                let dt = now.duration_since(last_tick).as_secs_f64().max(0.05);
                 let mut done = false;
                 let mut errored = false;
 
                 {
                     let mut map = self.tasks.write().await;
                     if let Some(t) = map.get_mut(&task_id) {
+                        for (i, s) in t.segments.iter_mut().enumerate() {
+                            if let Some(atom) = seg_progress.get(i) {
+                                let cur = atom.load(Ordering::Relaxed);
+                                if cur > s.current {
+                                    s.current = cur;
+                                }
+                            }
+                        }
                         let total_dl: u64 = t.segments.iter().map(|s| s.downloaded_bytes()).sum();
                         let delta = total_dl.saturating_sub(last_bytes);
-                        let speed = delta as f64 / dt;
+                        let inst_speed = delta as f64 / dt;
+                        smooth_speed = if smooth_speed > 0.0 {
+                            smooth_speed * 0.35 + inst_speed * 0.65
+                        } else {
+                            inst_speed
+                        };
                         last_bytes = total_dl;
                         last_tick = now;
 
                         t.downloaded_bytes = total_dl;
-                        t.speed_bps = speed;
+                        t.speed_bps = smooth_speed;
                         if t.file_size > 0 {
                             t.progress_pct = ((total_dl as f64 / t.file_size as f64) * 100.0).min(100.0);
-                            if speed > 0.0 {
-                                t.eta_seconds = ((t.file_size.saturating_sub(total_dl)) as f64 / speed) as u64;
+                            if smooth_speed > 0.0 {
+                                t.eta_seconds = ((t.file_size.saturating_sub(total_dl)) as f64 / smooth_speed) as u64;
                             } else {
                                 t.eta_seconds = 0;
                             }
@@ -551,6 +570,7 @@ impl DownloadManager {
         mut seg: Segment,
         use_range: bool,
         stop_flag: Arc<AtomicBool>,
+        seg_atomic: Arc<AtomicU64>,
     ) {
         if let Some(t) = tasks.write().await.get_mut(&task_id) {
             if let Some(s) = t.segments.get_mut(seg.index) {
@@ -602,11 +622,7 @@ impl DownloadManager {
                             match write_res {
                                 Ok(written) => {
                                     seg.current += written as u64;
-                                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                                        if let Some(s) = t.segments.get_mut(seg.index) {
-                                            s.current = seg.current;
-                                        }
-                                    }
+                                    seg_atomic.store(seg.current, Ordering::Relaxed);
                                     if use_range && seg.current > seg.end {
                                         break;
                                     }
@@ -641,6 +657,7 @@ impl DownloadManager {
                         }
                     }
                     if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.current = seg.current;
                         s.status = "completed".to_string();
                     }
                 }
