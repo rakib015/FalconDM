@@ -630,10 +630,11 @@ impl DownloadManager {
             task.format_id.clone()
         };
 
-        let out_template = out_dir.join("%(title).120B.%(ext)s").to_string_lossy().to_string();
+        let out_template = out_dir.join("%(title).100s.%(ext)s").to_string_lossy().to_string();
         let mut args = vec![
             "--newline".to_string(),
             "--no-playlist".to_string(),
+            "--windows-filenames".to_string(),
             "-f".to_string(),
             fmt,
             "-o".to_string(),
@@ -707,6 +708,8 @@ impl DownloadManager {
     ) -> Result<Option<String>, String> {
         let mut cmd = Command::new("yt-dlp");
         cmd.args(args)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         #[cfg(windows)]
@@ -855,7 +858,9 @@ impl DownloadManager {
 
     pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
         let mut cmd = Command::new("yt-dlp");
-        cmd.args(["--dump-single-json", "--no-playlist", url]);
+        cmd.args(["--dump-single-json", "--no-playlist", url])
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8");
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -893,7 +898,9 @@ impl DownloadManager {
                     || err_str.contains("ssl:")
                 {
                     let mut retry = Command::new("yt-dlp");
-                    retry.args(["--no-check-certificates", "--dump-single-json", "--no-playlist", url]);
+                    retry.args(["--no-check-certificates", "--dump-single-json", "--no-playlist", url])
+                        .env("PYTHONUTF8", "1")
+                        .env("PYTHONIOENCODING", "utf-8");
                     #[cfg(windows)]
                     {
                         const CREATE_NO_WINDOW: u32 = 0x08000000;
