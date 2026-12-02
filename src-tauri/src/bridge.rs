@@ -31,6 +31,17 @@ async fn download_post_handler(
     State(mgr): State<DownloadManager>,
     Json(payload): Json<IncomingDownload>,
 ) -> Json<Value> {
+    if mgr
+        .prompt_incoming_download(
+            payload.url.clone(),
+            payload.filename.clone(),
+            payload.format_id.clone(),
+        )
+        .await
+    {
+        return Json(json!({ "success": true, "prompted": true }));
+    }
+
     match mgr
         .add_download(payload.url, payload.filename, None, None, payload.format_id)
         .await

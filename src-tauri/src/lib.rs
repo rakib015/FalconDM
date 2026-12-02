@@ -112,6 +112,37 @@ fn open_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let init = initial_dir.unwrap_or_default().replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.Description = 'Select Download Folder'; \
+             if ('{init}' -and (Test-Path '{init}')) {{ $d.SelectedPath = '{init}' }}; \
+             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}"
+        );
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-STA", "-Command", &ps]);
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().await.map_err(|e| e.to_string())?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(path))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = initial_dir;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
 async fn get_settings(mgr: State<'_, DownloadManager>) -> Result<AppSettings, String> {
     Ok(mgr.settings.read().await.clone())
 }
@@ -294,6 +325,7 @@ pub fn run() {
             extract_batch_urls,
             open_file,
             open_folder,
+            pick_folder,
             get_settings,
             save_settings,
             check_updates,

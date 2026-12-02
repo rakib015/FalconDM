@@ -77,6 +77,18 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
+  const [confirmPrompt, setConfirmPrompt] = useState<{
+    url: string;
+    filename: string;
+    saveDir: string;
+    formatId: string;
+    connections: number;
+    isMedia: boolean;
+    probing: boolean;
+    probe: MediaProbeResult | null;
+  } | null>(null);
+  const [activePopupTaskId, setActivePopupTaskId] = useState<string | null>(null);
+
   useEffect(() => {
     invoke<DownloadTask[]>("get_tasks").then(setTasks).catch(() => {});
     invoke<AppSettings>("get_settings")
@@ -103,8 +115,60 @@ export default function App() {
     const unlisten = listen<DownloadTask[]>("tasks-updated", (ev) => {
       setTasks(ev.payload);
     });
+    const unlistenIncoming = listen<{ url: string; filename?: string; format_id?: string; is_media?: boolean }>(
+      "incoming-download",
+      async (ev) => {
+        const p = ev.payload;
+        const currentSettings = await invoke<AppSettings>("get_settings").catch(() => null);
+        const defaultDir = currentSettings?.default_download_dir || "";
+        const defaultThreads = currentSettings?.default_threads || 16;
+        const isMedia = Boolean(p.is_media);
+        const defaultFmt =
+          p.format_id && p.format_id.trim()
+            ? p.format_id
+            : isMedia
+              ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
+              : "";
+
+        setConfirmPrompt({
+          url: p.url,
+          filename: p.filename || "",
+          saveDir: defaultDir,
+          formatId: defaultFmt,
+          connections: defaultThreads,
+          isMedia,
+          probing: isMedia,
+          probe: null,
+        });
+
+        if (isMedia) {
+          invoke<MediaProbeResult>("probe_media", { url: p.url })
+            .then((res) => {
+              setConfirmPrompt((prev) =>
+                prev && prev.url === p.url
+                  ? {
+                      ...prev,
+                      probing: false,
+                      probe: res,
+                      filename:
+                        res.title && res.title !== "Video / Media Stream"
+                          ? `${res.title}.mp4`
+                          : prev.filename,
+                    }
+                  : prev
+              );
+            })
+            .catch(() => {
+              setConfirmPrompt((prev) =>
+                prev && prev.url === p.url ? { ...prev, probing: false } : prev
+              );
+            });
+        }
+      }
+    );
     return () => {
       unlisten.then((fn) => fn());
+      unlistenIncoming.then((fn) => fn());
     };
   }, []);
 
@@ -510,6 +574,207 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* IDM-Style Download Confirmation Pop-Up */}
+      {confirmPrompt && (
+        <div className="modal-backdrop" onClick={() => setConfirmPrompt(null)}>
+          <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>Download Confirmation</span>
+              <button className="icon-mini" onClick={() => setConfirmPrompt(null)}><X size={13} /></button>
+            </div>
+
+            <div style={{ fontSize: 11.5, color: "var(--text-secondary)", wordBreak: "break-all", background: "rgba(148,163,184,0.08)", padding: "6px 10px", borderRadius: 8 }}>
+              {confirmPrompt.url}
+            </div>
+
+            <label style={{ fontSize: 12 }}>
+              File Name:
+              <input
+                className="input"
+                style={{ marginTop: 4 }}
+                placeholder={confirmPrompt.probing ? "Fetching title..." : "Auto-detected filename"}
+                value={confirmPrompt.filename}
+                onChange={(e) => setConfirmPrompt({ ...confirmPrompt, filename: e.target.value })}
+              />
+            </label>
+
+            <label style={{ fontSize: 12 }}>
+              Save To Folder:
+              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                <input
+                  className="input"
+                  value={confirmPrompt.saveDir}
+                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, saveDir: e.target.value })}
+                />
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    const picked = await invoke<string | null>("pick_folder", {
+                      initialDir: confirmPrompt.saveDir || null,
+                    }).catch(() => null);
+                    if (picked) {
+                      setConfirmPrompt({ ...confirmPrompt, saveDir: picked });
+                    }
+                  }}
+                >
+                  Browse...
+                </button>
+              </div>
+            </label>
+
+            {confirmPrompt.isMedia ? (
+              <label style={{ fontSize: 12 }}>
+                Quality / Format {confirmPrompt.probing ? "(Probing stream...)" : ""}:
+                <select
+                  className="input"
+                  style={{ marginTop: 4 }}
+                  value={confirmPrompt.formatId}
+                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, formatId: e.target.value })}
+                >
+                  {(confirmPrompt.probe?.formats?.length
+                    ? confirmPrompt.probe.formats
+                    : [
+                        { format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best", label: "Best Available Quality (Auto MP4)", ext: "mp4" },
+                        { format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]", label: "1080p Full HD (MP4)", ext: "mp4" },
+                        { format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]", label: "720p HD (MP4)", ext: "mp4" },
+                        { format_id: "bestaudio/best", label: "Audio Only (320kbps MP3)", ext: "mp3" },
+                      ]
+                  ).map((f) => (
+                    <option key={f.format_id} value={f.format_id}>
+                      {f.label} ({f.ext.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label style={{ fontSize: 12 }}>
+                Connections:
+                <select
+                  className="input"
+                  style={{ marginTop: 4 }}
+                  value={confirmPrompt.connections}
+                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, connections: Number(e.target.value) })}
+                >
+                  {[1, 4, 8, 16, 32].map((n) => (
+                    <option key={n} value={n}>{n} Streams</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button className="btn" onClick={() => setConfirmPrompt(null)}>Cancel</button>
+              <button
+                className="btn btn-primary"
+                onClick={async () => {
+                  const cp = confirmPrompt;
+                  setConfirmPrompt(null);
+                  const created = await invoke<DownloadTask>("add_download", {
+                    url: cp.url,
+                    filename: cp.filename.trim() || null,
+                    saveDir: cp.saveDir.trim() || null,
+                    connections: cp.connections,
+                    formatId: cp.isMedia ? cp.formatId : null,
+                  }).catch(() => null);
+                  if (created?.task_id) {
+                    setActivePopupTaskId(created.task_id);
+                  }
+                }}
+              >
+                Start Download
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IDM-Style Live Download Progress & Completion Pop-Up */}
+      {(() => {
+        const pt = activePopupTaskId ? tasks.find((t) => t.task_id === activePopupTaskId) : null;
+        if (!pt) return null;
+        const isDone = pt.status === "Completed";
+        const isErr = pt.status === "Error";
+        return (
+          <div className="modal-backdrop" onClick={() => setActivePopupTaskId(null)}>
+            <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontWeight: 700, fontSize: 15 }}>
+                  {isDone ? "Download Complete" : isErr ? "Download Failed" : "Downloading..."}
+                </span>
+                <button className="icon-mini" onClick={() => setActivePopupTaskId(null)}><X size={13} /></button>
+              </div>
+
+              <div style={{ fontWeight: 600, fontSize: 13.5, wordBreak: "break-word" }}>{pt.filename}</div>
+              <div style={{ fontSize: 11.5, color: "var(--text-secondary)", wordBreak: "break-all" }}>
+                Saved to: {pt.save_path}
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <span>{pt.progress_pct.toFixed(1)}%</span>
+                  <span>
+                    {formatBytes(pt.downloaded_bytes)}
+                    {pt.file_size > 0 ? ` / ${formatBytes(pt.file_size)}` : ""}
+                  </span>
+                </div>
+                <div style={{ height: 8, borderRadius: 99, background: "rgba(148,163,184,0.22)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${Math.min(100, Math.max(0, pt.progress_pct))}%`,
+                      height: "100%",
+                      background: isDone
+                        ? "linear-gradient(90deg, #10b981, #34d399)"
+                        : isErr
+                          ? "#ef4444"
+                          : "linear-gradient(90deg, #2563eb, #38bdf8)",
+                      transition: "width 0.2s ease",
+                    }}
+                  />
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--text-secondary)" }}>
+                  <span>{isDone ? "Status: Completed" : isErr ? pt.error_message || "Error" : `Speed: ${formatSpeed(pt.speed_bps)}`}</span>
+                  <span>{!isDone && !isErr && pt.eta_seconds > 0 ? `ETA: ${formatEta(pt.eta_seconds)}` : `${pt.num_connections} Connections`}</span>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+                {isDone ? (
+                  <>
+                    <button className="btn btn-primary" onClick={() => invoke("open_file", { path: pt.save_path })}>
+                      Open File
+                    </button>
+                    <button className="btn" onClick={() => invoke("open_folder", { path: pt.save_path })}>
+                      Open Folder
+                    </button>
+                    <button className="btn" onClick={() => setActivePopupTaskId(null)}>
+                      Close
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {pt.status === "Downloading" ? (
+                      <button className="btn" onClick={() => invoke("pause_task", { taskId: pt.task_id })}>
+                        Pause
+                      </button>
+                    ) : (
+                      <button className="btn btn-primary" onClick={() => invoke("resume_task", { taskId: pt.task_id })}>
+                        {isErr ? "Retry" : "Resume"}
+                      </button>
+                    )}
+                    <button className="btn" onClick={() => invoke("open_folder", { path: pt.save_path })}>
+                      Open Folder
+                    </button>
+                    <button className="btn" onClick={() => setActivePopupTaskId(null)}>
+                      Run in Background
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Add Download / Batch Modal */}
       {showAdd && (

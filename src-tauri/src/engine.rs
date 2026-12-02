@@ -100,6 +100,33 @@ impl DownloadManager {
         }
     }
 
+    pub async fn prompt_incoming_download(
+        &self,
+        url: String,
+        filename: Option<String>,
+        format_id: Option<String>,
+    ) -> bool {
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            let is_media = is_media_site(&url)
+                || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
+            let payload = serde_json::json!({
+                "url": url,
+                "filename": filename.unwrap_or_default(),
+                "format_id": format_id.unwrap_or_default(),
+                "is_media": is_media,
+            });
+            if handle.emit("incoming-download", payload).is_ok() {
+                if let Some(win) = handle.get_webview_window("main") {
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn save_state(&self) {
         let tasks = self.tasks.read().await;
         if let Ok(json) = serde_json::to_string_pretty(&*tasks) {
