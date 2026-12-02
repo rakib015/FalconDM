@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
 use tokio::process::Command;
 use tokio::sync::RwLock;
@@ -87,6 +87,16 @@ impl DownloadManager {
         if let Some(handle) = self.app_handle.read().await.as_ref() {
             let list = self.list_tasks().await;
             let _ = handle.emit("tasks-updated", list);
+        }
+    }
+
+    pub async fn show_main_window(&self) {
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
         }
     }
 

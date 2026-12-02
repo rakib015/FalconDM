@@ -211,6 +211,9 @@ pub fn run() {
                     mgr_setup.settings.read().await.theme_mode != "light"
                 });
                 apply_fluent_vibrancy(&win, is_dark);
+                if std::env::args().any(|a| a == "--tray" || a == "--minimized") {
+                    let _ = win.hide();
+                }
             }
 
             // System Tray
@@ -244,12 +247,19 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::DoubleClick {
-                        button: MouseButton::Left,
-                        ..
-                    } = event
-                    {
+                    let should_open = matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            ..
+                        } | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        }
+                    );
+                    if should_open {
                         if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }

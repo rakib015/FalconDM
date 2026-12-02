@@ -35,7 +35,10 @@ async fn download_post_handler(
         .add_download(payload.url, payload.filename, None, None, payload.format_id)
         .await
     {
-        Ok(task) => Json(json!({ "success": true, "task_id": task.task_id })),
+        Ok(task) => {
+            mgr.show_main_window().await;
+            Json(json!({ "success": true, "task_id": task.task_id }))
+        }
         Err(e) => Json(json!({ "success": false, "error": e })),
     }
 }

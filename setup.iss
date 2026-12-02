@@ -49,7 +49,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Registry]
 ; Windows Startup (Run key)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" --tray"; Tasks: autostart; Flags: uninsdeletevalue
 
 ; Chrome / Edge / Brave / Opera / Firefox Native Messaging Hosts (uninsdeletekey on uninstall)
 Root: HKCU; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.falcondm.downloader"; ValueType: string; ValueData: "{userappdata}\FalconDM\native_messaging\com.falcondm.downloader.json"; Tasks: browserintegration; Flags: uninsdeletekey
