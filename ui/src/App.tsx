@@ -678,6 +678,8 @@ export default function App() {
                     formatId: cp.isMedia ? cp.formatId : null,
                   }).catch(() => null);
                   if (created?.task_id) {
+                    setTasks((prev) => [created, ...prev.filter((t) => t.task_id !== created.task_id)]);
+                    setSelectedId(created.task_id);
                     setActivePopupTaskId(created.task_id);
                   }
                 }}

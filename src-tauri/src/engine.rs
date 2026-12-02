@@ -95,7 +95,9 @@ impl DownloadManager {
             if let Some(win) = handle.get_webview_window("main") {
                 let _ = win.unminimize();
                 let _ = win.show();
+                let _ = win.set_always_on_top(true);
                 let _ = win.set_focus();
+                let _ = win.set_always_on_top(false);
             }
         }
     }
@@ -119,7 +121,9 @@ impl DownloadManager {
                 if let Some(win) = handle.get_webview_window("main") {
                     let _ = win.unminimize();
                     let _ = win.show();
+                    let _ = win.set_always_on_top(true);
                     let _ = win.set_focus();
+                    let _ = win.set_always_on_top(false);
                 }
                 return true;
             }
@@ -786,6 +790,7 @@ impl DownloadManager {
                             .unwrap_or_else(|| t.filename.clone());
                         t.category = detect_category(&t.filename, &t.original_url);
                     }
+                    self.emit_tasks().await;
                 }
                 if let Some(caps) = pct_re.captures(&line) {
                     if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
