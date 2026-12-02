@@ -428,11 +428,21 @@ impl DownloadManager {
             t.save_path.clone()
         };
 
-        // Pre-allocate output file
-        if let Ok(file) = OpenOptions::new().create(true).write(true).read(true).open(&save_path) {
+        // Pre-allocate output file without blocking the async runtime
+        self.emit_tasks().await;
+        let sp_clone = save_path.clone();
+        let file_open_res = tokio::task::spawn_blocking(move || -> std::io::Result<File> {
+            let f = OpenOptions::new().create(true).write(true).read(true).open(&sp_clone)?;
             if probed_size > 0 {
-                let _ = file.set_len(probed_size);
+                let _ = f.set_len(probed_size);
             }
+            Ok(f)
+        })
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+        .and_then(|r| r);
+
+        if let Ok(file) = file_open_res {
             let file_arc = Arc::new(file);
 
             let seg_list = {
@@ -829,7 +839,11 @@ impl DownloadManager {
         let mut fname: Option<String> = None;
         let mut head_ok = false;
 
-        if let Ok(resp) = self.client.head(url).send().await {
+        let lower_url = url.to_lowercase();
+        let skip_head = lower_url.contains("x-amz-signature=") || lower_url.contains("signature=");
+
+        if !skip_head {
+            if let Ok(resp) = self.client.head(url).send().await {
             if resp.status().is_success() {
                 head_ok = true;
                 size = resp
@@ -851,6 +865,7 @@ impl DownloadManager {
                     .get(CONTENT_DISPOSITION)
                     .and_then(|v| v.to_str().ok())
                     .and_then(Self::parse_content_disposition);
+            }
             }
         }
 
@@ -1024,6 +1039,18 @@ impl DownloadManager {
 
     fn extract_filename_from_url(url: &str) -> String {
         if let Ok(parsed) = url::Url::parse(url) {
+            for (k, v) in parsed.query_pairs() {
+                let kl = k.to_lowercase();
+                if kl == "response-content-disposition" || kl == "content-disposition" {
+                    if let Some(name) = Self::parse_content_disposition(&v) {
+                        if !name.is_empty() {
+                            return name;
+                        }
+                    }
+                } else if (kl == "filename" || kl == "file") && !v.trim().is_empty() {
+                    return v.trim().to_string();
+                }
+            }
             if let Some(segs) = parsed.path_segments() {
                 if let Some(last) = segs.last() {
                     if !last.is_empty() && last.contains('.') {

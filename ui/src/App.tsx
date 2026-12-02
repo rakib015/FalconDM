@@ -112,10 +112,23 @@ export default function App() {
       })
       .catch(() => {});
 
-    const openIncomingPrompt = async (p: { url: string; filename?: string; format_id?: string; is_media?: boolean }) => {
-      const currentSettings = await invoke<AppSettings>("get_settings").catch(() => null);
-      const defaultDir = currentSettings?.default_download_dir || "";
-      const defaultThreads = currentSettings?.default_threads || 16;
+    const guessFilenameFromUrl = (rawUrl: string): string => {
+      try {
+        const u = new URL(rawUrl);
+        const rcd = u.searchParams.get("response-content-disposition") || u.searchParams.get("content-disposition") || "";
+        const m = rcd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+        if (m && m[1]) return decodeURIComponent(m[1].trim());
+        const fn = u.searchParams.get("filename") || u.searchParams.get("file");
+        if (fn && fn.trim()) return fn.trim();
+        const seg = u.pathname.split("/").pop() || "";
+        if (seg.includes(".")) return decodeURIComponent(seg);
+      } catch {
+        // ignore
+      }
+      return "";
+    };
+
+    const openIncomingPrompt = (p: { url: string; filename?: string; format_id?: string; is_media?: boolean }) => {
       const isMedia = Boolean(p.is_media);
       const defaultFmt =
         p.format_id && p.format_id.trim()
@@ -123,17 +136,32 @@ export default function App() {
           : isMedia
             ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
             : "";
+      const initialName = (p.filename && p.filename.trim()) || guessFilenameFromUrl(p.url);
 
       setConfirmPrompt({
         url: p.url,
-        filename: p.filename || "",
-        saveDir: defaultDir,
+        filename: initialName,
+        saveDir: settings?.default_download_dir || "",
         formatId: defaultFmt,
-        connections: defaultThreads,
+        connections: settings?.default_threads || 16,
         isMedia,
         probing: isMedia,
         probe: null,
       });
+
+      invoke<AppSettings>("get_settings")
+        .then((currentSettings) => {
+          setConfirmPrompt((prev) =>
+            prev && prev.url === p.url
+              ? {
+                  ...prev,
+                  saveDir: prev.saveDir || currentSettings.default_download_dir,
+                  connections: currentSettings.default_threads || prev.connections,
+                }
+              : prev
+          );
+        })
+        .catch(() => {});
 
       if (isMedia) {
         invoke<MediaProbeResult>("probe_media", { url: p.url })
@@ -598,15 +626,18 @@ export default function App() {
       {/* IDM-Style Download Confirmation Pop-Up */}
       {confirmPrompt && (
         <div className="modal-backdrop" onClick={() => setConfirmPrompt(null)}>
-          <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>Download Confirmation</span>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="popup-header">
+              <div className="popup-title-row">
+                <span className="popup-file-chip">
+                  {(confirmPrompt.filename.split(".").pop() || (confirmPrompt.isMedia ? "MP4" : "FILE")).toUpperCase().slice(0, 5)}
+                </span>
+                <span style={{ fontWeight: 700, fontSize: 15 }}>Download Confirmation</span>
+              </div>
               <button className="icon-mini" onClick={() => setConfirmPrompt(null)}><X size={13} /></button>
             </div>
 
-            <div style={{ fontSize: 11.5, color: "var(--text-secondary)", wordBreak: "break-all", background: "rgba(148,163,184,0.08)", padding: "6px 10px", borderRadius: 8 }}>
-              {confirmPrompt.url}
-            </div>
+            <div className="popup-url-box">{confirmPrompt.url}</div>
 
             <label style={{ fontSize: 12 }}>
               File Name:
@@ -717,50 +748,73 @@ export default function App() {
         if (!pt) return null;
         const isDone = pt.status === "Completed";
         const isErr = pt.status === "Error";
+        const ext = (pt.filename.split(".").pop() || "FILE").toUpperCase().slice(0, 5);
         return (
           <div className="modal-backdrop" onClick={() => setActivePopupTaskId(null)}>
-            <div className="modal" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontWeight: 700, fontSize: 15 }}>
-                  {isDone ? "Download Complete" : isErr ? "Download Failed" : "Downloading..."}
-                </span>
+            <div className="modal" onClick={(e) => e.stopPropagation()}>
+              <div className="popup-header">
+                <div className="popup-title-row">
+                  <span className="popup-file-chip">{ext}</span>
+                  <span style={{ fontWeight: 700, fontSize: 15 }}>
+                    {isDone ? "Download Complete" : isErr ? "Download Failed" : "Downloading Transfer"}
+                  </span>
+                </div>
                 <button className="icon-mini" onClick={() => setActivePopupTaskId(null)}><X size={13} /></button>
               </div>
 
               <div style={{ fontWeight: 600, fontSize: 13.5, wordBreak: "break-word" }}>{pt.filename}</div>
               <div style={{ fontSize: 11.5, color: "var(--text-secondary)", wordBreak: "break-all" }}>
-                Saved to: {pt.save_path}
+                Save path: {pt.save_path}
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                  <span>{pt.progress_pct.toFixed(1)}%</span>
-                  <span>
+              <div className="popup-stats-grid">
+                <div className="popup-stat">
+                  <span className="popup-stat-label">Progress</span>
+                  <span className="popup-stat-val">{pt.progress_pct.toFixed(1)}%</span>
+                </div>
+                <div className="popup-stat">
+                  <span className="popup-stat-label">Size</span>
+                  <span className="popup-stat-val">
                     {formatBytes(pt.downloaded_bytes)}
                     {pt.file_size > 0 ? ` / ${formatBytes(pt.file_size)}` : ""}
                   </span>
                 </div>
-                <div style={{ height: 8, borderRadius: 99, background: "rgba(148,163,184,0.22)", overflow: "hidden" }}>
-                  <div
-                    style={{
-                      width: `${Math.min(100, Math.max(0, pt.progress_pct))}%`,
-                      height: "100%",
-                      background: isDone
-                        ? "linear-gradient(90deg, #10b981, #34d399)"
-                        : isErr
-                          ? "#ef4444"
-                          : "linear-gradient(90deg, #2563eb, #38bdf8)",
-                      transition: "width 0.2s ease",
-                    }}
-                  />
+                <div className="popup-stat">
+                  <span className="popup-stat-label">Speed</span>
+                  <span className="popup-stat-val" style={{ color: isDone ? "#10b981" : "var(--accent)" }}>
+                    {isDone ? "Done" : formatSpeed(pt.speed_bps)}
+                  </span>
                 </div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--text-secondary)" }}>
-                  <span>{isDone ? "Status: Completed" : isErr ? pt.error_message || "Error" : `Speed: ${formatSpeed(pt.speed_bps)}`}</span>
-                  <span>{!isDone && !isErr && pt.eta_seconds > 0 ? `ETA: ${formatEta(pt.eta_seconds)}` : `${pt.num_connections} Connections`}</span>
+                <div className="popup-stat">
+                  <span className="popup-stat-label">ETA</span>
+                  <span className="popup-stat-val">
+                    {!isDone && !isErr && pt.eta_seconds > 0 ? formatEta(pt.eta_seconds) : `${pt.num_connections}x`}
+                  </span>
                 </div>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+              <div style={{ height: 8, borderRadius: 99, background: "rgba(148,163,184,0.20)", overflow: "hidden" }}>
+                <div
+                  style={{
+                    width: `${Math.min(100, Math.max(0, pt.progress_pct))}%`,
+                    height: "100%",
+                    background: isDone
+                      ? "linear-gradient(90deg, #10b981, #34d399)"
+                      : isErr
+                        ? "#ef4444"
+                        : "linear-gradient(90deg, #2563eb, #38bdf8)",
+                    transition: "width 0.2s ease",
+                  }}
+                />
+              </div>
+
+              {isErr && (
+                <div style={{ fontSize: 11.5, color: "#f87171" }}>
+                  {pt.error_message || "Download failed."}
+                </div>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
                 {isDone ? (
                   <>
                     <button className="btn btn-primary" onClick={() => invoke("open_file", { path: pt.save_path })}>
