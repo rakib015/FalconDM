@@ -506,6 +506,15 @@ impl DownloadManager {
 
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
+                if use_range && resp.status().as_u16() == 200 && seg.index > 0 {
+                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                        t.error_message = "Server ignored Range header on segmented download.".to_string();
+                        if let Some(s) = t.segments.get_mut(seg.index) {
+                            s.status = "error".to_string();
+                        }
+                    }
+                    return;
+                }
                 let mut stream = resp.bytes_stream();
                 while let Some(item) = stream.next().await {
                     if stop_flag.load(Ordering::SeqCst) {
@@ -531,18 +540,26 @@ impl DownloadManager {
                             #[cfg(not(windows))]
                             let write_res: std::io::Result<usize> = Ok(slice.len());
 
-                            if let Ok(written) = write_res {
-                                seg.current += written as u64;
-                                if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                                    if !use_range && t.file_size == 0 {
-                                        // Unknown size single stream
+                            match write_res {
+                                Ok(written) => {
+                                    seg.current += written as u64;
+                                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                        if let Some(s) = t.segments.get_mut(seg.index) {
+                                            s.current = seg.current;
+                                        }
                                     }
-                                    if let Some(s) = t.segments.get_mut(seg.index) {
-                                        s.current = seg.current;
+                                    if use_range && seg.current > seg.end {
+                                        break;
                                     }
                                 }
-                                if use_range && seg.current > seg.end {
-                                    break;
+                                Err(e) => {
+                                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                        t.error_message = format!("Disk write failed: {}", e);
+                                        if let Some(s) = t.segments.get_mut(seg.index) {
+                                            s.status = "error".to_string();
+                                        }
+                                    }
+                                    return;
                                 }
                             }
                         }
@@ -619,68 +636,44 @@ impl DownloadManager {
         }
         args.push(task.original_url.clone());
 
-        let mut cmd = Command::new("yt-dlp");
-        cmd.args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut outcome = self.run_yt_dlp_stream(&task_id, &args, &stop_flag).await;
+        if let Ok(Some(ref err_text)) = outcome {
+            let lower = err_text.to_lowercase();
+            if lower.contains("certificate_verify_failed")
+                || lower.contains("unable to get local issuer certificate")
+                || lower.contains("ssl:")
+            {
+                let mut retry_args = vec!["--no-check-certificates".to_string()];
+                retry_args.extend(args);
+                outcome = self.run_yt_dlp_stream(&task_id, &retry_args, &stop_flag).await;
+            }
         }
 
-        match cmd.spawn() {
-            Ok(mut child) => {
-                let pct_re = regex::Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%").unwrap();
-                let dest_re = regex::Regex::new(r"\[(?:download|Merger|ExtractAudio)\]\s+(?:Destination:\s+|Merging formats into\s+\x22?)(.+?)\x22?$").unwrap();
-
-                if let Some(stdout) = child.stdout.take() {
-                    let mut reader = AsyncBufReader::new(stdout).lines();
-                    while let Ok(Some(line)) = reader.next_line().await {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            let _ = child.kill().await;
-                            return;
-                        }
-                        if let Some(caps) = dest_re.captures(&line) {
-                            let dest = caps.get(1).unwrap().as_str().trim().trim_matches('"').to_string();
-                            if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
-                                t.save_path = dest.clone();
-                                t.filename = Path::new(&dest)
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| t.filename.clone());
-                            }
-                        }
-                        if let Some(caps) = pct_re.captures(&line) {
-                            if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
-                                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
-                                    t.progress_pct = pct.min(100.0);
-                                }
-                                self.emit_tasks().await;
-                            }
-                        }
+        match outcome {
+            Ok(None) => {
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    t.status = TaskStatus::Completed;
+                    t.progress_pct = 100.0;
+                    t.speed_bps = 0.0;
+                    t.error_message.clear();
+                    if let Ok(meta) = fs::metadata(&t.save_path) {
+                        t.file_size = meta.len();
+                        t.downloaded_bytes = meta.len();
                     }
                 }
-
-                match child.wait().await {
-                    Ok(status) if status.success() => {
-                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
-                            t.status = TaskStatus::Completed;
-                            t.progress_pct = 100.0;
-                            t.speed_bps = 0.0;
-                            if let Ok(meta) = fs::metadata(&t.save_path) {
-                                t.file_size = meta.len();
-                                t.downloaded_bytes = meta.len();
-                            }
-                        }
-                    }
-                    _ => {
-                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
-                            if t.status != TaskStatus::Paused {
-                                t.status = TaskStatus::Error;
-                                t.error_message = "yt-dlp failed to download media stream.".to_string();
-                            }
-                        }
+            }
+            Ok(Some(err_text)) => {
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    if t.status != TaskStatus::Paused {
+                        t.status = TaskStatus::Error;
+                        let detail = err_text
+                            .lines()
+                            .rev()
+                            .find(|l| l.trim_start().starts_with("ERROR:"))
+                            .map(|l| l.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "yt-dlp failed to download media stream.".to_string());
+                        t.error_message = detail;
                     }
                 }
             }
@@ -696,51 +689,157 @@ impl DownloadManager {
         self.emit_tasks().await;
     }
 
-    pub async fn probe_url(&self, url: &str) -> Result<(u64, bool, Option<String>, u64), String> {
-        let t0 = Instant::now();
-        let resp = self
-            .client
-            .head(url)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let latency = t0.elapsed().as_millis() as u64;
+    async fn run_yt_dlp_stream(
+        &self,
+        task_id: &str,
+        args: &[String],
+        stop_flag: &Arc<AtomicBool>,
+    ) -> Result<Option<String>, String> {
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
 
-        let mut size = resp
-            .headers()
-            .get(CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0);
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let pct_re = regex::Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%").unwrap();
+        let dest_re = regex::Regex::new(
+            r"\[(?:download|Merger|ExtractAudio)\]\s+(?:Destination:\s+|Merging formats into\s+\x22?)(.+?)\x22?$",
+        )
+        .unwrap();
 
-        let mut resumable = resp
-            .headers()
-            .get("accept-ranges")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_lowercase().contains("bytes"))
-            .unwrap_or(false);
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            tokio::spawn(async move {
+                let mut reader = AsyncBufReader::new(stderr).lines();
+                let mut lines = Vec::new();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    lines.push(line);
+                }
+                lines.join("\n")
+            })
+        });
 
-        let fname = resp
-            .headers()
-            .get(CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(Self::parse_content_disposition);
-
-        if size == 0 || !resumable {
-            if let Ok(r2) = self.client.get(url).header(RANGE, "bytes=0-0").send().await {
-                if r2.status().as_u16() == 206 {
-                    resumable = true;
-                    if let Some(cr) = r2.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
-                        if let Some((_, tot)) = cr.split_once('/') {
-                            if let Ok(n) = tot.trim().parse::<u64>() {
-                                size = n;
-                            }
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = AsyncBufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                if stop_flag.load(Ordering::SeqCst) {
+                    let _ = child.kill().await;
+                    return Ok(Some("Paused".to_string()));
+                }
+                if let Some(caps) = dest_re.captures(&line) {
+                    let dest = caps
+                        .get(1)
+                        .unwrap()
+                        .as_str()
+                        .trim()
+                        .trim_matches('"')
+                        .to_string();
+                    if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+                        t.save_path = dest.clone();
+                        t.filename = Path::new(&dest)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| t.filename.clone());
+                        t.category = detect_category(&t.filename, &t.original_url);
+                    }
+                }
+                if let Some(caps) = pct_re.captures(&line) {
+                    if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
+                        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+                            t.progress_pct = pct.min(100.0);
                         }
+                        self.emit_tasks().await;
                     }
                 }
             }
         }
 
+        let stderr_text = match stderr_handle {
+            Some(h) => h.await.unwrap_or_default(),
+            None => String::new(),
+        };
+
+        match child.wait().await {
+            Ok(status) if status.success() => Ok(None),
+            _ => Ok(Some(stderr_text)),
+        }
+    }
+
+    pub async fn probe_url(&self, url: &str) -> Result<(u64, bool, Option<String>, u64), String> {
+        let t0 = Instant::now();
+        let mut size = 0u64;
+        let mut resumable = false;
+        let mut fname: Option<String> = None;
+        let mut head_ok = false;
+
+        if let Ok(resp) = self.client.head(url).send().await {
+            if resp.status().is_success() {
+                head_ok = true;
+                size = resp
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+
+                resumable = resp
+                    .headers()
+                    .get("accept-ranges")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_lowercase().contains("bytes"))
+                    .unwrap_or(false);
+
+                fname = resp
+                    .headers()
+                    .get(CONTENT_DISPOSITION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(Self::parse_content_disposition);
+            }
+        }
+
+        if !head_ok || size == 0 || !resumable {
+            match self.client.get(url).header(RANGE, "bytes=0-0").send().await {
+                Ok(r2) if r2.status().is_success() => {
+                    if fname.is_none() {
+                        fname = r2
+                            .headers()
+                            .get(CONTENT_DISPOSITION)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(Self::parse_content_disposition);
+                    }
+                    if r2.status().as_u16() == 206 {
+                        resumable = true;
+                        if let Some(cr) = r2.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
+                            if let Some((_, tot)) = cr.split_once('/') {
+                                if let Ok(n) = tot.trim().parse::<u64>() {
+                                    size = n;
+                                }
+                            }
+                        }
+                    } else if size == 0 {
+                        size = r2
+                            .headers()
+                            .get(CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or(0);
+                    }
+                }
+                Ok(r2) if !head_ok => {
+                    return Err(format!("HTTP {}", r2.status()));
+                }
+                Err(e) if !head_ok => {
+                    return Err(e.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        let latency = t0.elapsed().as_millis() as u64;
         Ok((size, resumable, fname, latency))
     }
 
@@ -775,7 +874,27 @@ impl DownloadManager {
             },
         ];
 
-        match cmd.output().await {
+        let mut output = cmd.output().await;
+        if let Ok(ref out) = output {
+            if !out.status.success() {
+                let err_str = String::from_utf8_lossy(&out.stderr).to_lowercase();
+                if err_str.contains("certificate_verify_failed")
+                    || err_str.contains("unable to get local issuer certificate")
+                    || err_str.contains("ssl:")
+                {
+                    let mut retry = Command::new("yt-dlp");
+                    retry.args(["--no-check-certificates", "--dump-single-json", "--no-playlist", url]);
+                    #[cfg(windows)]
+                    {
+                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                        retry.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    output = retry.output().await;
+                }
+            }
+        }
+
+        match output {
             Ok(out) if out.status.success() => {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                     let title = val["title"].as_str().unwrap_or("Media Video").to_string();

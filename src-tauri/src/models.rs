@@ -21,7 +21,12 @@ pub struct Segment {
 
 impl Segment {
     pub fn downloaded_bytes(&self) -> u64 {
-        self.current.saturating_sub(self.start).min(self.total_bytes())
+        let dl = self.current.saturating_sub(self.start);
+        if self.end == 0 {
+            dl
+        } else {
+            dl.min(self.total_bytes())
+        }
     }
 
     pub fn total_bytes(&self) -> u64 {
