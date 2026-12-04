@@ -1,6 +1,6 @@
 [package]
 name = "falcondm"
-version = "3.0.0"
+version = "3.0.1"
 description = "FalconDM v3.0 — High-Speed Multi-Threaded Download Accelerator & Universal Media Grabber"
 authors = ["FalconDM Community"]
 edition = "2021"

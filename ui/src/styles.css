@@ -403,6 +403,16 @@ html, body, #root {
   transition: width 0.2s ease;
 }
 .seg-fill.done { background: #10b981; }
+@keyframes indeterminate-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.indeterminate-bar {
+  width: 35%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #38bdf8, #2563eb, transparent);
+  animation: indeterminate-slide 1.25s ease-in-out infinite;
+}
 
 .dl-actions {
   display: flex;

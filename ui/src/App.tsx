@@ -214,7 +214,20 @@ export default function App() {
         openIncomingPrompt(ev.payload);
       }
     );
+    const pollTimer = window.setInterval(() => {
+      invoke<DownloadTask[]>("get_tasks")
+        .then((list) => {
+          setTasks((prev) => {
+            const hasActive = list.some((t) => t.status === "Downloading" || t.status === "Queued");
+            const prevActive = prev.some((t) => t.status === "Downloading" || t.status === "Queued");
+            return hasActive || prevActive || list.length !== prev.length ? list : prev;
+          });
+        })
+        .catch(() => {});
+    }, 800);
+
     return () => {
+      window.clearInterval(pollTimer);
       window.removeEventListener("focus", flushPendingPrompts);
       document.removeEventListener("visibilitychange", flushPendingPrompts);
       unlisten.then((fn) => fn());
@@ -327,7 +340,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0 Fluent Glass</span>
+          <span className="ver-pill">v3.0.1 Fluent Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -534,15 +547,21 @@ export default function App() {
 
                     {(task.status === "Downloading" || isPaused) && (
                       <div className="seg-bar">
-                        {segs.slice(0, 16).map((s, idx) => {
-                          const tot = s.end >= s.start ? s.end - s.start + 1 : 1;
-                          const pct = s.status === "completed" ? 100 : Math.min(100, ((s.current - s.start) / tot) * 100);
-                          return (
-                            <div className="seg" key={idx}>
-                              <div className={`seg-fill ${s.status === "completed" ? "done" : ""}`} style={{ width: `${pct}%` }} />
-                            </div>
-                          );
-                        })}
+                        {task.status === "Downloading" && task.file_size === 0 && task.progress_pct === 0 ? (
+                          <div className="seg" style={{ flex: 1 }}>
+                            <div className="indeterminate-bar" />
+                          </div>
+                        ) : (
+                          segs.slice(0, 16).map((s, idx) => {
+                            const tot = s.end >= s.start ? s.end - s.start + 1 : 1;
+                            const pct = s.status === "completed" ? 100 : Math.min(100, ((s.current - s.start) / tot) * 100);
+                            return (
+                              <div className="seg" key={idx}>
+                                <div className={`seg-fill ${s.status === "completed" ? "done" : ""}`} style={{ width: `${pct}%` }} />
+                              </div>
+                            );
+                          })
+                        )}
                       </div>
                     )}
                   </div>
@@ -803,18 +822,22 @@ export default function App() {
               </div>
 
               <div style={{ height: 8, borderRadius: 99, background: "rgba(148,163,184,0.20)", overflow: "hidden" }}>
-                <div
-                  style={{
-                    width: `${Math.min(100, Math.max(0, pt.progress_pct))}%`,
-                    height: "100%",
-                    background: isDone
-                      ? "linear-gradient(90deg, #10b981, #34d399)"
-                      : isErr
-                        ? "#ef4444"
-                        : "linear-gradient(90deg, #2563eb, #38bdf8)",
-                    transition: "width 0.2s ease",
-                  }}
-                />
+                {!isDone && !isErr && pt.file_size === 0 && pt.progress_pct === 0 ? (
+                  <div className="indeterminate-bar" />
+                ) : (
+                  <div
+                    style={{
+                      width: `${Math.min(100, Math.max(0, pt.progress_pct))}%`,
+                      height: "100%",
+                      background: isDone
+                        ? "linear-gradient(90deg, #10b981, #34d399)"
+                        : isErr
+                          ? "#ef4444"
+                          : "linear-gradient(90deg, #2563eb, #38bdf8)",
+                      transition: "width 0.2s ease",
+                    }}
+                  />
+                )}
               </div>
 
               {isErr && (
