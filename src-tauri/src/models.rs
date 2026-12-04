@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -70,6 +71,8 @@ pub struct DownloadTask {
     pub sha256: String,
     pub md5: String,
     pub segments: Vec<Segment>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
     pub created_at: u64,
 }
 

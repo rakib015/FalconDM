@@ -111,6 +111,7 @@ impl DownloadManager {
         url: String,
         filename: Option<String>,
         format_id: Option<String>,
+        headers: HashMap<String, String>,
     ) -> bool {
         let is_media = is_media_site(&url)
             || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
@@ -119,6 +120,7 @@ impl DownloadManager {
             "filename": filename.unwrap_or_default(),
             "format_id": format_id.unwrap_or_default(),
             "is_media": is_media,
+            "headers": headers,
         });
         let mut q = self.pending_prompts.write().await;
         if !q.iter().any(|item| item.get("url").and_then(|v| v.as_str()) == Some(payload["url"].as_str().unwrap_or(""))) {
@@ -174,6 +176,7 @@ impl DownloadManager {
         custom_dir: Option<String>,
         connections: Option<usize>,
         format_id: Option<String>,
+        headers: Option<HashMap<String, String>>,
     ) -> Result<DownloadTask, String> {
         let settings = self.settings.read().await.clone();
         let resolved = resolve_url(
@@ -224,6 +227,7 @@ impl DownloadManager {
             sha256: String::new(),
             md5: String::new(),
             segments: Vec::new(),
+            headers: headers.unwrap_or_default(),
             created_at: now,
         };
 
@@ -353,7 +357,7 @@ impl DownloadManager {
             if stop_flag.load(Ordering::SeqCst) {
                 return;
             }
-            if let Ok((sz, res, fname, lat)) = self.probe_url(cand).await {
+            if let Ok((sz, res, fname, lat)) = self.probe_url(cand, &task_snapshot.headers).await {
                 active_url = cand.clone();
                 if sz > 0 {
                     probed_size = sz;
@@ -483,9 +487,10 @@ impl DownloadManager {
                 let flag = stop_flag.clone();
                 let multi = probed_resumable && probed_size > 0 && final_conns > 1;
                 let atomic_cur = seg_progress[seg.index].clone();
+                let req_headers = task_snapshot.headers.clone();
 
                 let h = tokio::spawn(async move {
-                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag, atomic_cur).await;
+                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag, atomic_cur, req_headers).await;
                 });
                 handles.push(h);
             }
@@ -588,6 +593,7 @@ impl DownloadManager {
         use_range: bool,
         stop_flag: Arc<AtomicBool>,
         seg_atomic: Arc<AtomicU64>,
+        req_headers: HashMap<String, String>,
     ) {
         if let Some(t) = tasks.write().await.get_mut(&task_id) {
             if let Some(s) = t.segments.get_mut(seg.index) {
@@ -596,6 +602,11 @@ impl DownloadManager {
         }
 
         let mut req = client.get(&url);
+        for (k, v) in &req_headers {
+            if !v.trim().is_empty() {
+                req = req.header(k.as_str(), v.as_str());
+            }
+        }
         if use_range {
             req = req.header(RANGE, format!("bytes={}-{}", seg.current, seg.end));
         }
@@ -904,7 +915,11 @@ impl DownloadManager {
         }
     }
 
-    pub async fn probe_url(&self, url: &str) -> Result<(u64, bool, Option<String>, u64), String> {
+    pub async fn probe_url(
+        &self,
+        url: &str,
+        req_headers: &HashMap<String, String>,
+    ) -> Result<(u64, bool, Option<String>, u64), String> {
         let t0 = Instant::now();
         let mut size = 0u64;
         let mut resumable = false;
@@ -912,13 +927,22 @@ impl DownloadManager {
         let mut head_ok = false;
 
         let lower_url = url.to_lowercase();
-        let skip_head = lower_url.contains("x-amz-signature=")
+        let has_cookie = req_headers.keys().any(|k| k.eq_ignore_ascii_case("cookie"));
+        let skip_head = has_cookie
+            || lower_url.contains("x-amz-signature=")
             || lower_url.contains("signature=")
             || lower_url.contains("googleusercontent.com")
-            || lower_url.contains("docs.google.com");
+            || lower_url.contains("docs.google.com")
+            || lower_url.contains("myaccount.google.com");
 
         if !skip_head {
-            if let Ok(resp) = self.client.head(url).timeout(Duration::from_secs(4)).send().await {
+            let mut hreq = self.client.head(url).timeout(Duration::from_secs(4));
+            for (k, v) in req_headers {
+                if !v.trim().is_empty() {
+                    hreq = hreq.header(k.as_str(), v.as_str());
+                }
+            }
+            if let Ok(resp) = hreq.send().await {
             if resp.status().is_success() {
                 head_ok = true;
                 size = resp
@@ -945,7 +969,13 @@ impl DownloadManager {
         }
 
         if !head_ok || size == 0 || !resumable {
-            match self.client.get(url).header(RANGE, "bytes=0-0").send().await {
+            let mut greq = self.client.get(url).header(RANGE, "bytes=0-0");
+            for (k, v) in req_headers {
+                if !v.trim().is_empty() {
+                    greq = greq.header(k.as_str(), v.as_str());
+                }
+            }
+            match greq.send().await {
                 Ok(r2) if r2.status().is_success() => {
                     if fname.is_none() {
                         fname = r2

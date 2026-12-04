@@ -31,8 +31,9 @@ async fn add_download(
     save_dir: Option<String>,
     connections: Option<usize>,
     format_id: Option<String>,
+    headers: Option<std::collections::HashMap<String, String>>,
 ) -> Result<DownloadTask, String> {
-    mgr.add_download(url, filename, save_dir, connections, format_id).await
+    mgr.add_download(url, filename, save_dir, connections, format_id, headers).await
 }
 
 #[tauri::command]

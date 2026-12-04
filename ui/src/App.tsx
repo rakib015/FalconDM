@@ -86,6 +86,7 @@ export default function App() {
     isMedia: boolean;
     probing: boolean;
     probe: MediaProbeResult | null;
+    headers?: Record<string, string>;
   } | null>(null);
   const [activePopupTaskId, setActivePopupTaskId] = useState<string | null>(null);
 
@@ -128,7 +129,7 @@ export default function App() {
       return "";
     };
 
-    const openIncomingPrompt = (p: { url: string; filename?: string; format_id?: string; is_media?: boolean }) => {
+    const openIncomingPrompt = (p: { url: string; filename?: string; format_id?: string; is_media?: boolean; headers?: Record<string, string> }) => {
       const isMedia = Boolean(p.is_media);
       const defaultFmt =
         p.format_id && p.format_id.trim()
@@ -147,6 +148,7 @@ export default function App() {
         isMedia,
         probing: isMedia,
         probe: null,
+        headers: p.headers,
       });
 
       invoke<AppSettings>("get_settings")
@@ -189,7 +191,7 @@ export default function App() {
     };
 
     const flushPendingPrompts = () => {
-      invoke<Array<{ url: string; filename?: string; format_id?: string; is_media?: boolean }>>("take_pending_prompts")
+      invoke<Array<{ url: string; filename?: string; format_id?: string; is_media?: boolean; headers?: Record<string, string> }>>("take_pending_prompts")
         .then((list) => {
           if (list && list.length > 0) {
             openIncomingPrompt(list[list.length - 1]);
@@ -205,7 +207,7 @@ export default function App() {
     const unlisten = listen<DownloadTask[]>("tasks-updated", (ev) => {
       setTasks(ev.payload);
     });
-    const unlistenIncoming = listen<{ url: string; filename?: string; format_id?: string; is_media?: boolean }>(
+    const unlistenIncoming = listen<{ url: string; filename?: string; format_id?: string; is_media?: boolean; headers?: Record<string, string> }>(
       "incoming-download",
       (ev) => {
         invoke("take_pending_prompts").catch(() => {});
@@ -413,11 +415,6 @@ export default function App() {
               >
                 <Trash2 size={13} /> Delete
               </button>
-              {counts.Error > 0 && (
-                <button className="btn" onClick={() => invoke("clear_failed")} title="Clear all failed tasks">
-                  Clear Failed ({counts.Error})
-                </button>
-              )}
               <button className="btn" onClick={() => setShowMedia(true)}>
                 <Film size={13} /> Grab Video
               </button>
@@ -738,6 +735,7 @@ export default function App() {
                     saveDir: cp.saveDir.trim() || null,
                     connections: cp.connections,
                     formatId: cp.isMedia ? cp.formatId : null,
+                    headers: cp.headers || null,
                   }).catch(() => null);
                   if (created?.task_id) {
                     setTasks((prev) => [created, ...prev.filter((t) => t.task_id !== created.task_id)]);

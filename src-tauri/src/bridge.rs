@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Deserialize)]
@@ -14,6 +15,8 @@ pub struct IncomingDownload {
     pub url: String,
     pub filename: Option<String>,
     pub format_id: Option<String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
 }
 
 async fn ping_handler() -> Json<Value> {
@@ -51,6 +54,7 @@ async fn download_post_handler(
             payload.url.clone(),
             payload.filename.clone(),
             payload.format_id.clone(),
+            payload.headers.clone(),
         )
         .await
     {
@@ -58,7 +62,7 @@ async fn download_post_handler(
     }
 
     match mgr
-        .add_download(payload.url, payload.filename, None, None, payload.format_id)
+        .add_download(payload.url, payload.filename, None, None, payload.format_id, Some(payload.headers))
         .await
     {
         Ok(task) => {
