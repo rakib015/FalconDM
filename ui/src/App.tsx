@@ -562,7 +562,7 @@ export default function App() {
               <div style={{ fontSize: 11, color: "var(--text-secondary)", wordBreak: "break-all" }}>
                 Save To: {selectedTask.save_path}
               </div>
-              <div style={{ fontSize: 11, color: "var(--accent)", wordBreak: "break-all" }}>
+              <div style={{ fontSize: 11, color: "var(--accent)", wordBreak: "break-all", maxHeight: 72, overflowY: "auto", background: "var(--pill-bg)", padding: "6px 8px", borderRadius: 8, userSelect: "text" }}>
                 {selectedTask.url}
               </div>
             </div>
@@ -606,7 +606,7 @@ export default function App() {
 
       {/* Floating Mini-Widget */}
       {counts.Downloading > 0 && (
-        <div className="mini-widget">
+        <div className="mini-widget" style={{ right: selectedTask ? 328 : 18 }}>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, fontWeight: 700 }}>
             <span>⚡ Active: {counts.Downloading}</span>
             <span style={{ color: "#10b981" }}>{formatSpeed(totalSpeed)}</span>
