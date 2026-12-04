@@ -70,6 +70,16 @@ async fn resume_all(mgr: State<'_, DownloadManager>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn clear_failed(mgr: State<'_, DownloadManager>) -> Result<usize, String> {
+    Ok(mgr.clear_by_status(models::TaskStatus::Error).await)
+}
+
+#[tauri::command]
+async fn clear_completed(mgr: State<'_, DownloadManager>) -> Result<usize, String> {
+    Ok(mgr.clear_by_status(models::TaskStatus::Completed).await)
+}
+
+#[tauri::command]
 async fn compute_hashes(
     mgr: State<'_, DownloadManager>,
     task_id: String,
@@ -326,6 +336,8 @@ pub fn run() {
             remove_task,
             pause_all,
             resume_all,
+            clear_failed,
+            clear_completed,
             compute_hashes,
             probe_media,
             extract_batch_urls,

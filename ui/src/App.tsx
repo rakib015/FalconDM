@@ -413,6 +413,11 @@ export default function App() {
               >
                 <Trash2 size={13} /> Delete
               </button>
+              {counts.Error > 0 && (
+                <button className="btn" onClick={() => invoke("clear_failed")} title="Clear all failed tasks">
+                  Clear Failed ({counts.Error})
+                </button>
+              )}
               <button className="btn" onClick={() => setShowMedia(true)}>
                 <Film size={13} /> Grab Video
               </button>

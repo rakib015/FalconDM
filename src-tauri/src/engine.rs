@@ -120,7 +120,11 @@ impl DownloadManager {
             "format_id": format_id.unwrap_or_default(),
             "is_media": is_media,
         });
-        self.pending_prompts.write().await.push(payload.clone());
+        let mut q = self.pending_prompts.write().await;
+        if !q.iter().any(|item| item.get("url").and_then(|v| v.as_str()) == Some(payload["url"].as_str().unwrap_or(""))) {
+            q.push(payload.clone());
+        }
+        drop(q);
 
         if let Some(handle) = self.app_handle.read().await.as_ref() {
             let _ = handle.emit("incoming-download", payload);
@@ -189,10 +193,8 @@ impl DownloadManager {
             .unwrap_or_else(|| settings.default_download_dir.clone());
         let _ = fs::create_dir_all(&target_dir);
 
-        let save_path = PathBuf::from(&target_dir)
-            .join(&clean_name)
-            .to_string_lossy()
-            .to_string();
+        let (clean_name, save_path_buf) = Self::unique_save_path(Path::new(&target_dir), &clean_name);
+        let save_path = save_path_buf.to_string_lossy().to_string();
 
         let task_id = Uuid::new_v4().to_string();
         let now = SystemTime::now()
@@ -306,6 +308,19 @@ impl DownloadManager {
         for id in ids {
             self.resume_task(&id).await;
         }
+    }
+
+    pub async fn clear_by_status(&self, target: TaskStatus) -> usize {
+        let mut map = self.tasks.write().await;
+        let before = map.len();
+        map.retain(|_, t| t.status != target);
+        let removed = before.saturating_sub(map.len());
+        drop(map);
+        if removed > 0 {
+            self.save_state().await;
+            self.emit_tasks().await;
+        }
+        removed
     }
 
     async fn run_task(&self, task_id: String) {
@@ -1103,6 +1118,32 @@ impl DownloadManager {
         self.save_state().await;
         self.emit_tasks().await;
         Ok((sha_hex, md5_hex))
+    }
+
+    fn unique_save_path(dir: &Path, filename: &str) -> (String, PathBuf) {
+        let candidate = dir.join(filename);
+        if !candidate.exists() {
+            return (filename.to_string(), candidate);
+        }
+        let path_obj = Path::new(filename);
+        let stem = path_obj
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("download");
+        let ext = path_obj.extension().and_then(|e| e.to_str()).unwrap_or("");
+        for idx in 1..1000 {
+            let next_name = if ext.is_empty() {
+                format!("{} ({})", stem, idx)
+            } else {
+                format!("{} ({}).{}", stem, idx, ext)
+            };
+            let next_path = dir.join(&next_name);
+            if !next_path.exists() {
+                return (next_name, next_path);
+            }
+        }
+        (filename.to_string(), candidate)
     }
 
     fn extract_filename_from_url(url: &str) -> String {
