@@ -857,10 +857,13 @@ impl DownloadManager {
         let mut head_ok = false;
 
         let lower_url = url.to_lowercase();
-        let skip_head = lower_url.contains("x-amz-signature=") || lower_url.contains("signature=");
+        let skip_head = lower_url.contains("x-amz-signature=")
+            || lower_url.contains("signature=")
+            || lower_url.contains("googleusercontent.com")
+            || lower_url.contains("docs.google.com");
 
         if !skip_head {
-            if let Ok(resp) = self.client.head(url).send().await {
+            if let Ok(resp) = self.client.head(url).timeout(Duration::from_secs(4)).send().await {
             if resp.status().is_success() {
                 head_ok = true;
                 size = resp

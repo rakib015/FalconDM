@@ -483,13 +483,17 @@ export default function App() {
 
                       <div className="dl-meta">
                         {task.status === "Downloading" && (
-                          <>
-                            <span style={{ color: "#10b981", fontWeight: 700 }}>{formatSpeed(task.speed_bps)}</span>
-                            <span>
-                              {formatBytes(task.downloaded_bytes)} / {formatBytes(task.file_size)} ({task.progress_pct.toFixed(0)}%)
-                            </span>
-                            <span>ETA {formatEta(task.eta_seconds)}</span>
-                          </>
+                          task.downloaded_bytes === 0 && task.file_size === 0 ? (
+                            <span style={{ color: "var(--accent)", fontWeight: 600 }}>Connecting...</span>
+                          ) : (
+                            <>
+                              <span style={{ color: "#10b981", fontWeight: 700 }}>{formatSpeed(task.speed_bps)}</span>
+                              <span>
+                                {formatBytes(task.downloaded_bytes)} / {formatBytes(task.file_size)} ({task.progress_pct.toFixed(0)}%)
+                              </span>
+                              <span>ETA {formatEta(task.eta_seconds)}</span>
+                            </>
+                          )
                         )}
                         {isDone && (
                           <>
