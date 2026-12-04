@@ -15,6 +15,8 @@ use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+
+static YT_DLP_NO_CHECK_CERT: AtomicBool = AtomicBool::new(false);
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
@@ -713,16 +715,25 @@ impl DownloadManager {
         }
         args.push(task.original_url.clone());
 
-        let mut outcome = self.run_yt_dlp_stream(&task_id, &args, &stop_flag).await;
-        if let Ok(Some(ref err_text)) = outcome {
-            let lower = err_text.to_lowercase();
-            if lower.contains("certificate_verify_failed")
-                || lower.contains("unable to get local issuer certificate")
-                || lower.contains("ssl:")
-            {
-                let mut retry_args = vec!["--no-check-certificates".to_string()];
-                retry_args.extend(args);
-                outcome = self.run_yt_dlp_stream(&task_id, &retry_args, &stop_flag).await;
+        let mut run_args = Vec::new();
+        if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
+            run_args.push("--no-check-certificates".to_string());
+        }
+        run_args.extend(args.clone());
+
+        let mut outcome = self.run_yt_dlp_stream(&task_id, &run_args, &stop_flag).await;
+        if !YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
+            if let Ok(Some(ref err_text)) = outcome {
+                let lower = err_text.to_lowercase();
+                if lower.contains("certificate_verify_failed")
+                    || lower.contains("unable to get local issuer certificate")
+                    || lower.contains("ssl:")
+                {
+                    YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
+                    let mut retry_args = vec!["--no-check-certificates".to_string()];
+                    retry_args.extend(args);
+                    outcome = self.run_yt_dlp_stream(&task_id, &retry_args, &stop_flag).await;
+                }
             }
         }
 
@@ -774,6 +785,7 @@ impl DownloadManager {
     ) -> Result<Option<String>, String> {
         let mut cmd = Command::new("yt-dlp");
         cmd.args(args)
+            .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
             .stdout(std::process::Stdio::piped())
@@ -961,7 +973,13 @@ impl DownloadManager {
 
     pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
         let mut cmd = Command::new("yt-dlp");
-        cmd.args(["--dump-single-json", "--no-playlist", url])
+        let mut probe_args = Vec::new();
+        if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
+            probe_args.push("--no-check-certificates");
+        }
+        probe_args.extend(["--dump-single-json", "--no-playlist", url]);
+        cmd.args(&probe_args)
+            .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8");
         #[cfg(windows)]
@@ -1000,8 +1018,10 @@ impl DownloadManager {
                     || err_str.contains("unable to get local issuer certificate")
                     || err_str.contains("ssl:")
                 {
+                    YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
                     let mut retry = Command::new("yt-dlp");
                     retry.args(["--no-check-certificates", "--dump-single-json", "--no-playlist", url])
+                        .env("PYTHONUNBUFFERED", "1")
                         .env("PYTHONUTF8", "1")
                         .env("PYTHONIOENCODING", "utf-8");
                     #[cfg(windows)]
