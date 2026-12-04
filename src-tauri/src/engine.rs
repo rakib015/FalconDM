@@ -785,6 +785,10 @@ impl DownloadManager {
         }
 
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let full_re = regex::Regex::new(
+            r"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?\s*([\d.]+)\s*([KMGTP]?i?B)\s+at\s+([\d.]+)\s*([KMGTP]?i?B)/s(?:\s+ETA\s+(\d+:\d+(?::\d+)?))?",
+        )
+        .unwrap();
         let pct_re = regex::Regex::new(r"\[download\]\s+(\d+(?:\.\d+)?)%").unwrap();
         let dest_re = regex::Regex::new(
             r"\[(?:download|Merger|ExtractAudio)\]\s+(?:Destination:\s+|Merging formats into\s+\x22?)(.+?)\x22?$",
@@ -827,7 +831,31 @@ impl DownloadManager {
                     }
                     self.emit_tasks().await;
                 }
-                if let Some(caps) = pct_re.captures(&line) {
+                if let Some(caps) = full_re.captures(&line) {
+                    if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
+                        let tot_val = caps.get(2).unwrap().as_str().parse::<f64>().unwrap_or(0.0);
+                        let tot_unit = caps.get(3).unwrap().as_str();
+                        let spd_val = caps.get(4).unwrap().as_str().parse::<f64>().unwrap_or(0.0);
+                        let spd_unit = caps.get(5).unwrap().as_str();
+                        let total_bytes = Self::parse_yt_size(tot_val, tot_unit);
+                        let speed_bps = Self::parse_yt_size(spd_val, spd_unit) as f64;
+                        let eta_secs = caps
+                            .get(6)
+                            .map(|m| Self::parse_yt_eta(m.as_str()))
+                            .unwrap_or(0);
+
+                        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+                            t.progress_pct = pct.min(100.0);
+                            if total_bytes > 0 {
+                                t.file_size = total_bytes;
+                                t.downloaded_bytes = ((pct.min(100.0) / 100.0) * total_bytes as f64) as u64;
+                            }
+                            t.speed_bps = speed_bps;
+                            t.eta_seconds = eta_secs;
+                        }
+                        self.emit_tasks().await;
+                    }
+                } else if let Some(caps) = pct_re.captures(&line) {
                     if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
                         if let Some(t) = self.tasks.write().await.get_mut(task_id) {
                             t.progress_pct = pct.min(100.0);
@@ -1080,6 +1108,31 @@ impl DownloadManager {
             }
         }
         "download.bin".to_string()
+    }
+
+    fn parse_yt_size(val: f64, unit: &str) -> u64 {
+        let u = unit.to_lowercase();
+        let mult: f64 = match u.as_str() {
+            "kib" => 1024.0,
+            "mib" => 1024.0 * 1024.0,
+            "gib" => 1024.0 * 1024.0 * 1024.0,
+            "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+            "kb" => 1000.0,
+            "mb" => 1000.0 * 1000.0,
+            "gb" => 1000.0 * 1000.0 * 1000.0,
+            "tb" => 1000.0 * 1000.0 * 1000.0 * 1000.0,
+            _ => 1.0,
+        };
+        (val * mult) as u64
+    }
+
+    fn parse_yt_eta(s: &str) -> u64 {
+        let parts: Vec<u64> = s.split(':').filter_map(|p| p.parse::<u64>().ok()).collect();
+        match parts.as_slice() {
+            [m, sec] => m * 60 + sec,
+            [h, m, sec] => h * 3600 + m * 60 + sec,
+            _ => 0,
+        }
     }
 
     fn parse_content_disposition(header: &str) -> Option<String> {

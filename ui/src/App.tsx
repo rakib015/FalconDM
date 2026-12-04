@@ -483,7 +483,7 @@ export default function App() {
 
                       <div className="dl-meta">
                         {task.status === "Downloading" && (
-                          task.downloaded_bytes === 0 && task.file_size === 0 ? (
+                          task.progress_pct === 0 && task.downloaded_bytes === 0 && task.file_size === 0 ? (
                             <span style={{ color: "var(--accent)", fontWeight: 600 }}>Connecting...</span>
                           ) : (
                             <>
