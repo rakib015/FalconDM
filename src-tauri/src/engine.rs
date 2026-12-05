@@ -30,6 +30,7 @@ pub struct DownloadManager {
     pub cancel_flags: Arc<RwLock<HashMap<String, Arc<AtomicBool>>>>,
     pub settings: Arc<RwLock<AppSettings>>,
     pub client: reqwest::Client,
+    pub insecure_client: reqwest::Client,
     pub state_path: PathBuf,
     pub settings_path: PathBuf,
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
@@ -71,11 +72,19 @@ impl DownloadManager {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
 
+        let insecure_client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.0")
+            .connect_timeout(Duration::from_secs(15))
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap_or_else(|_| client.clone());
+
         Self {
             tasks: Arc::new(RwLock::new(loaded_tasks)),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
             settings: Arc::new(RwLock::new(settings)),
             client,
+            insecure_client,
             state_path,
             settings_path,
             app_handle: Arc::new(RwLock::new(None)),
@@ -378,32 +387,62 @@ impl DownloadManager {
         let mut probed_name = task_snapshot.filename.clone();
         let mut probed_latency = 0u64;
         let mut probe_ok = false;
+        let mut use_insecure_tls = false;
+        let mut last_probe_err = String::new();
 
         for cand in &candidate_urls {
             if stop_flag.load(Ordering::SeqCst) {
                 return;
             }
-            if let Ok((sz, res, fname, lat)) = self.probe_url(cand, &task_snapshot.headers).await {
-                active_url = cand.clone();
-                if sz > 0 {
-                    probed_size = sz;
+            match self.probe_url_with_client(&self.client, cand, &task_snapshot.headers).await {
+                Ok((sz, res, fname, lat)) => {
+                    active_url = cand.clone();
+                    if sz > 0 {
+                        probed_size = sz;
+                    }
+                    probed_resumable = res;
+                    if let Some(f) = fname {
+                        if !f.is_empty() {
+                            probed_name = sanitize_filename(&f);
+                        }
+                    }
+                    probed_latency = lat;
+                    probe_ok = true;
+                    break;
                 }
-                probed_resumable = res;
-                if let Some(f) = fname {
-                    if !f.is_empty() {
-                        probed_name = sanitize_filename(&f);
+                Err(e) => {
+                    last_probe_err = e.clone();
+                    let lower_e = e.to_lowercase();
+                    if lower_e.contains("certificate") || lower_e.contains("tls") || lower_e.contains("issuer") || lower_e.contains("handshake") {
+                        if let Ok((sz, res, fname, lat)) = self.probe_url_with_client(&self.insecure_client, cand, &task_snapshot.headers).await {
+                            active_url = cand.clone();
+                            if sz > 0 {
+                                probed_size = sz;
+                            }
+                            probed_resumable = res;
+                            if let Some(f) = fname {
+                                if !f.is_empty() {
+                                    probed_name = sanitize_filename(&f);
+                                }
+                            }
+                            probed_latency = lat;
+                            probe_ok = true;
+                            use_insecure_tls = true;
+                            break;
+                        }
                     }
                 }
-                probed_latency = lat;
-                probe_ok = true;
-                break;
             }
         }
 
         if !probe_ok {
             if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                 t.status = TaskStatus::Error;
-                t.error_message = "Unable to reach host or all mirrors failed.".to_string();
+                t.error_message = if last_probe_err.is_empty() {
+                    "Unable to reach host or all mirrors failed.".to_string()
+                } else {
+                    last_probe_err
+                };
             }
             self.save_state().await;
             self.emit_tasks().await;
@@ -505,7 +544,7 @@ impl DownloadManager {
                 if seg.status == "completed" || (probed_size > 0 && seg.current > seg.end) {
                     continue;
                 }
-                let client = self.client.clone();
+                let client = if use_insecure_tls { self.insecure_client.clone() } else { self.client.clone() };
                 let url = active_url.clone();
                 let file_ref = file_arc.clone();
                 let tasks_ref = self.tasks.clone();
@@ -629,7 +668,8 @@ impl DownloadManager {
 
         let mut req = client.get(&url);
         for (k, v) in &req_headers {
-            if !v.trim().is_empty() {
+            let kl = k.to_lowercase();
+            if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
                 req = req.header(k.as_str(), v.as_str());
             }
         }
@@ -941,8 +981,9 @@ impl DownloadManager {
         }
     }
 
-    pub async fn probe_url(
+    pub async fn probe_url_with_client(
         &self,
+        client: &reqwest::Client,
         url: &str,
         req_headers: &HashMap<String, String>,
     ) -> Result<(u64, bool, Option<String>, u64), String> {
@@ -962,42 +1003,44 @@ impl DownloadManager {
             || lower_url.contains("myaccount.google.com");
 
         if !skip_head {
-            let mut hreq = self.client.head(url).timeout(Duration::from_secs(4));
+            let mut hreq = client.head(url).timeout(Duration::from_secs(4));
             for (k, v) in req_headers {
-                if !v.trim().is_empty() {
+                let kl = k.to_lowercase();
+                if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
                     hreq = hreq.header(k.as_str(), v.as_str());
                 }
             }
             if let Ok(resp) = hreq.send().await {
-            if resp.status().is_success() {
-                head_ok = true;
-                size = resp
-                    .headers()
-                    .get(CONTENT_LENGTH)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0);
+                if resp.status().is_success() {
+                    head_ok = true;
+                    size = resp
+                        .headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
 
-                resumable = resp
-                    .headers()
-                    .get("accept-ranges")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_lowercase().contains("bytes"))
-                    .unwrap_or(false);
+                    resumable = resp
+                        .headers()
+                        .get("accept-ranges")
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_lowercase().contains("bytes"))
+                        .unwrap_or(false);
 
-                fname = resp
-                    .headers()
-                    .get(CONTENT_DISPOSITION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(Self::parse_content_disposition);
-            }
+                    fname = resp
+                        .headers()
+                        .get(CONTENT_DISPOSITION)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(Self::parse_content_disposition);
+                }
             }
         }
 
         if !head_ok || size == 0 || !resumable {
-            let mut greq = self.client.get(url).header(RANGE, "bytes=0-0");
+            let mut greq = client.get(url).header(RANGE, "bytes=0-0");
             for (k, v) in req_headers {
-                if !v.trim().is_empty() {
+                let kl = k.to_lowercase();
+                if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
                     greq = greq.header(k.as_str(), v.as_str());
                 }
             }

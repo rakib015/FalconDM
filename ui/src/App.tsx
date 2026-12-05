@@ -340,7 +340,7 @@ export default function App() {
   if (isPopupMode) {
     const pt = activePopupTaskId ? tasks.find((t) => t.task_id === activePopupTaskId) : null;
     return (
-      <div className="app-shell" style={{ padding: 18, justifyContent: "space-between", gap: 12 }}>
+      <div className="app-shell" style={{ padding: 18, justifyContent: "space-between", gap: 12, borderRadius: 0 }}>
         {confirmPrompt ? (
           <>
             <div className="popup-header" data-tauri-drag-region>
