@@ -129,10 +129,36 @@ impl DownloadManager {
         drop(q);
 
         if let Some(handle) = self.app_handle.read().await.as_ref() {
-            let _ = handle.emit("incoming-download", payload);
-            if let Some(win) = handle.get_webview_window("main") {
+            if let Some(win) = handle.get_webview_window("popup") {
+                let _ = handle.emit_to("popup", "incoming-download", payload);
                 let _ = win.unminimize();
                 let _ = win.show();
+                let _ = win.set_always_on_top(true);
+                let _ = win.set_focus();
+                let _ = win.set_always_on_top(false);
+            } else if let Ok(win) = tauri::WebviewWindowBuilder::new(
+                handle,
+                "popup",
+                tauri::WebviewUrl::App("index.html?mode=popup".into()),
+            )
+            .title("FalconDM Download")
+            .inner_size(540.0, 440.0)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .center()
+            .build()
+            {
+                #[cfg(target_os = "windows")]
+                {
+                    let is_dark = self.settings.read().await.theme_mode != "light";
+                    if window_vibrancy::apply_mica(&win, Some(is_dark)).is_err() {
+                        let _ = window_vibrancy::apply_acrylic(
+                            &win,
+                            Some(if is_dark { (18, 22, 34, 200) } else { (245, 247, 252, 210) }),
+                        );
+                    }
+                }
                 let _ = win.set_always_on_top(true);
                 let _ = win.set_focus();
                 let _ = win.set_always_on_top(false);

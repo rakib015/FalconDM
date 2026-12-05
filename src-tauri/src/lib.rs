@@ -194,34 +194,32 @@ async fn install_update(
 }
 
 #[tauri::command]
-fn window_minimize(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.minimize();
+fn window_minimize(win: tauri::WebviewWindow) {
+    let _ = win.minimize();
+}
+
+#[tauri::command]
+fn window_maximize(win: tauri::WebviewWindow) {
+    if win.is_maximized().unwrap_or(false) {
+        let _ = win.unmaximize();
+    } else {
+        let _ = win.maximize();
     }
 }
 
 #[tauri::command]
-fn window_maximize(app: AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        if win.is_maximized().unwrap_or(false) {
-            let _ = win.unmaximize();
-        } else {
-            let _ = win.maximize();
-        }
+fn window_close(app: AppHandle, win: tauri::WebviewWindow, mgr: State<'_, DownloadManager>) {
+    if win.label() == "popup" {
+        let _ = win.hide();
+        return;
     }
-}
-
-#[tauri::command]
-fn window_close(app: AppHandle, mgr: State<'_, DownloadManager>) {
     let minimize = tauri::async_runtime::block_on(async {
         mgr.settings.read().await.minimize_to_tray
     });
-    if let Some(win) = app.get_webview_window("main") {
-        if minimize {
-            let _ = win.hide();
-        } else {
-            app.exit(0);
-        }
+    if minimize {
+        let _ = win.hide();
+    } else {
+        app.exit(0);
     }
 }
 
@@ -318,6 +316,11 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "popup" {
+                    let _ = window.hide();
+                    api.prevent_close();
+                    return;
+                }
                 let mgr = window.state::<DownloadManager>();
                 let minimize = tauri::async_runtime::block_on(async {
                     mgr.settings.read().await.minimize_to_tray
