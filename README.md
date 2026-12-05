@@ -48,9 +48,9 @@ Choose the package that fits your setup:
 
 | Method | Target | Download / Command |
 |---|---|---|
-| **Windows Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.0.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Chromium Extension** | Chrome, Edge, Brave, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.0.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Windows Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.0.1.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Chromium Extension** | Chrome, Edge, Brave, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.0.1.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.1.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
 | **From Source** | Windows 10 / 11 (Rust + Node.js / pnpm) | `git clone https://github.com/rakib015/FalconDM.git` |
 
 > **Built-In Auto-Updater:** FalconDM automatically checks GitHub Releases on startup (or anytime via the **Check for Updates** button in the top bar) and installs new releases in-place.

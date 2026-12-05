@@ -392,7 +392,7 @@ class TestFalconDMEnhancements(unittest.TestCase):
 
     def test_version_v2(self):
         import core
-        self.assertEqual(core.__version__, "2.8.4")
+        self.assertEqual(core.__version__, "3.0.1")
 
     def test_batch_manager_multidimensional_and_alpha(self):
         from core.batch_manager import BatchManager
@@ -656,11 +656,11 @@ class TestFalconDMEnhancements(unittest.TestCase):
 
         # 5. Version checks
         import core
-        self.assertEqual(core.__version__, "2.8.4")
+        self.assertEqual(core.__version__, "3.0.1")
 
         with open(os.path.join(_ROOT, "browser_extension", "manifest.json"), "r", encoding="utf-8") as f:
             m = json.load(f)
-            self.assertEqual(m["version"], "2.8.4")
+            self.assertEqual(m["version"], "3.0.1")
 
     def test_v283_smart_link_extractor_and_themes(self):
         """Verify v2.8.3 Smart Link Extractor (Gopeed/Hitomi inspired) and new theme palettes."""
@@ -690,33 +690,33 @@ class TestFalconDMEnhancements(unittest.TestCase):
         from core.updater import parse_version, is_newer_version, parse_release_payload
 
         self.assertEqual(parse_version("v2.8.3"), (2, 8, 3))
-        self.assertTrue(is_newer_version("2.8.4", "2.8.3"))
+        self.assertTrue(is_newer_version("3.0.1", "3.0.0"))
         self.assertTrue(is_newer_version("v2.10.0", "2.8.3"))
         self.assertFalse(is_newer_version("2.8.3", "2.8.3"))
         self.assertFalse(is_newer_version("2.8.2", "2.8.3"))
 
         mock_release = {
-            "tag_name": "v2.8.4",
-            "name": "FalconDM v2.8.4",
+            "tag_name": "v3.0.1",
+            "name": "FalconDM v3.0.1",
             "body": "Auto-update release notes",
-            "html_url": "https://github.com/rakib015/FalconDM/releases/tag/v2.8.4",
+            "html_url": "https://github.com/rakib015/FalconDM/releases/tag/v3.0.1",
             "assets": [
                 {
-                    "name": "FalconDM-Chrome-WebStore-v2.8.4.zip",
-                    "browser_download_url": "https://github.com/rakib015/FalconDM/releases/download/v2.8.4/FalconDM-Chrome-WebStore-v2.8.4.zip",
+                    "name": "FalconDM-Chrome-WebStore-v3.0.1.zip",
+                    "browser_download_url": "https://github.com/rakib015/FalconDM/releases/download/v3.0.1/FalconDM-Chrome-WebStore-v3.0.1.zip",
                     "size": 40000,
                 },
                 {
-                    "name": "FalconDM-Setup-v2.8.4.exe",
-                    "browser_download_url": "https://github.com/rakib015/FalconDM/releases/download/v2.8.4/FalconDM-Setup-v2.8.4.exe",
+                    "name": "FalconDM-Setup-v3.0.1.exe",
+                    "browser_download_url": "https://github.com/rakib015/FalconDM/releases/download/v3.0.1/FalconDM-Setup-v3.0.1.exe",
                     "size": 52428800,
                 },
             ],
         }
-        info = parse_release_payload(mock_release, "2.8.3")
+        info = parse_release_payload(mock_release, "3.0.0")
         self.assertTrue(info.has_update)
-        self.assertEqual(info.latest_version, "2.8.4")
-        self.assertEqual(info.installer_name, "FalconDM-Setup-v2.8.4.exe")
+        self.assertEqual(info.latest_version, "3.0.1")
+        self.assertEqual(info.installer_name, "FalconDM-Setup-v3.0.1.exe")
         self.assertEqual(info.installer_size, 52428800)
 
 
