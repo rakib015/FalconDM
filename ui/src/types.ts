@@ -45,6 +45,7 @@ export interface AppSettings {
   minimize_to_tray: boolean;
   skipped_update_version: string;
   auto_folder_by_page_title: boolean;
+  speed_limit_kbps: number;
 }
 
 export interface UpdateInfo {

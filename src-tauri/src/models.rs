@@ -94,6 +94,8 @@ pub struct AppSettings {
     pub skipped_update_version: String,
     #[serde(default = "default_true")]
     pub auto_folder_by_page_title: bool,
+    #[serde(default)]
+    pub speed_limit_kbps: u64,
 }
 
 impl Default for AppSettings {
@@ -113,6 +115,7 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             skipped_update_version: String::new(),
             auto_folder_by_page_title: true,
+            speed_limit_kbps: 0,
         }
     }
 }

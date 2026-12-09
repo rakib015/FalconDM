@@ -35,6 +35,9 @@ pub struct DownloadManager {
     pub settings_path: PathBuf,
     pub app_handle: Arc<RwLock<Option<AppHandle>>>,
     pub pending_prompts: Arc<RwLock<Vec<serde_json::Value>>>,
+    pub speed_limit_kbps: Arc<AtomicU64>,
+    pub rate_window_start_ms: Arc<AtomicU64>,
+    pub rate_window_bytes: Arc<AtomicU64>,
 }
 
 impl DownloadManager {
@@ -79,6 +82,7 @@ impl DownloadManager {
             .build()
             .unwrap_or_else(|_| client.clone());
 
+        let initial_speed_limit = settings.speed_limit_kbps;
         Self {
             tasks: Arc::new(RwLock::new(loaded_tasks)),
             cancel_flags: Arc::new(RwLock::new(HashMap::new())),
@@ -89,6 +93,9 @@ impl DownloadManager {
             settings_path,
             app_handle: Arc::new(RwLock::new(None)),
             pending_prompts: Arc::new(RwLock::new(Vec::new())),
+            speed_limit_kbps: Arc::new(AtomicU64::new(initial_speed_limit)),
+            rate_window_start_ms: Arc::new(AtomicU64::new(0)),
+            rate_window_bytes: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -242,6 +249,7 @@ impl DownloadManager {
 
     pub async fn save_settings(&self, new_settings: AppSettings) {
         let _ = fs::create_dir_all(&new_settings.default_download_dir);
+        self.speed_limit_kbps.store(new_settings.speed_limit_kbps, Ordering::Relaxed);
         if let Ok(json) = serde_json::to_string_pretty(&new_settings) {
             let _ = fs::write(&self.settings_path, json);
         }
@@ -608,9 +616,27 @@ impl DownloadManager {
                 let multi = probed_resumable && probed_size > 0 && final_conns > 1;
                 let atomic_cur = seg_progress[seg.index].clone();
                 let req_headers = task_snapshot.headers.clone();
+                let limit_ref = self.speed_limit_kbps.clone();
+                let win_start_ref = self.rate_window_start_ms.clone();
+                let win_bytes_ref = self.rate_window_bytes.clone();
 
                 let h = tokio::spawn(async move {
-                    Self::download_segment(client, url, file_ref, tasks_ref, tid, seg, multi, flag, atomic_cur, req_headers).await;
+                    Self::download_segment(
+                        client,
+                        url,
+                        file_ref,
+                        tasks_ref,
+                        tid,
+                        seg,
+                        multi,
+                        flag,
+                        atomic_cur,
+                        req_headers,
+                        limit_ref,
+                        win_start_ref,
+                        win_bytes_ref,
+                    )
+                    .await;
                 });
                 handles.push(h);
             }
@@ -715,6 +741,9 @@ impl DownloadManager {
         stop_flag: Arc<AtomicBool>,
         seg_atomic: Arc<AtomicU64>,
         req_headers: HashMap<String, String>,
+        speed_limit_kbps: Arc<AtomicU64>,
+        rate_window_start_ms: Arc<AtomicU64>,
+        rate_window_bytes: Arc<AtomicU64>,
     ) {
         const MAX_SEGMENT_RETRIES: u32 = 4;
 
@@ -802,6 +831,24 @@ impl DownloadManager {
                                         seg_atomic.store(seg.current, Ordering::Relaxed);
                                         if use_range && seg.current > seg.end {
                                             break;
+                                        }
+                                        let limit_kbps = speed_limit_kbps.load(Ordering::Relaxed);
+                                        if limit_kbps > 0 {
+                                            let budget = ((limit_kbps * 1024) / 4).max(4096);
+                                            let now_ms = SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .map(|d| d.as_millis() as u64)
+                                                .unwrap_or(0);
+                                            let win_start = rate_window_start_ms.load(Ordering::Relaxed);
+                                            if now_ms.saturating_sub(win_start) >= 250 {
+                                                rate_window_start_ms.store(now_ms, Ordering::Relaxed);
+                                                rate_window_bytes.store(written as u64, Ordering::Relaxed);
+                                            } else {
+                                                let used = rate_window_bytes.fetch_add(written as u64, Ordering::Relaxed) + written as u64;
+                                                if used > budget && !stop_flag.load(Ordering::SeqCst) {
+                                                    tokio::time::sleep(Duration::from_millis(30)).await;
+                                                }
+                                            }
                                         }
                                     }
                                     Err(e) => {

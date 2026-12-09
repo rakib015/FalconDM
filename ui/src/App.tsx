@@ -657,7 +657,11 @@ export default function App() {
               <span>{counts.Downloading} Active</span>
             </div>
             <div style={{ fontSize: 20, fontWeight: 800, color: "var(--accent)" }}>{formatSpeed(totalSpeed)}</div>
-            <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>Rust Zero-Copy Engine</div>
+            <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
+              {settings && settings.speed_limit_kbps > 0
+                ? `Speed Cap: ${formatSpeed(settings.speed_limit_kbps * 1024)}`
+                : "Rust Zero-Copy Engine"}
+            </div>
           </div>
         </aside>
 
@@ -1271,6 +1275,32 @@ export default function App() {
               />
               Auto-organize downloads into page-title subfolder
             </label>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span>Bandwidth Speed Limit (KB/s, 0 = Unlimited):</span>
+                <span style={{ color: "var(--accent)", fontWeight: 600 }}>
+                  {settings.speed_limit_kbps > 0 ? formatSpeed(settings.speed_limit_kbps * 1024) : "Unlimited"}
+                </span>
+              </div>
+              <div className="seg-pills">
+                {[
+                  { label: "Unlimited", val: 0 },
+                  { label: "500 KB/s", val: 500 },
+                  { label: "2 MB/s", val: 2048 },
+                  { label: "5 MB/s", val: 5120 },
+                  { label: "10 MB/s", val: 10240 },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    className={`seg-pill-btn ${settings.speed_limit_kbps === opt.val ? "active" : ""}`}
+                    onClick={() => setSettings({ ...settings, speed_limit_kbps: opt.val })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="btn" onClick={() => setShowSettings(false)}>Cancel</button>
               <button
