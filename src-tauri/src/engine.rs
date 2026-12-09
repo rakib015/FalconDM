@@ -299,6 +299,15 @@ impl DownloadManager {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
+        let active_count = self
+            .tasks
+            .read()
+            .await
+            .values()
+            .filter(|t| t.status == TaskStatus::Downloading)
+            .count();
+        let should_queue = settings.max_concurrent_tasks > 0 && active_count >= settings.max_concurrent_tasks;
+
         let task = DownloadTask {
             task_id: task_id.clone(),
             url: resolved.resolved_url,
@@ -312,7 +321,7 @@ impl DownloadManager {
             progress_pct: 0.0,
             speed_bps: 0.0,
             eta_seconds: 0,
-            status: TaskStatus::Downloading,
+            status: if should_queue { TaskStatus::Queued } else { TaskStatus::Downloading },
             error_message: String::new(),
             num_connections: connections.unwrap_or(settings.default_threads).clamp(1, 32),
             latency_ms: 0,
@@ -329,11 +338,13 @@ impl DownloadManager {
         self.save_state().await;
         self.emit_tasks().await;
 
-        let mgr = self.clone();
-        let tid = task_id.clone();
-        tokio::spawn(async move {
-            mgr.run_task(tid).await;
-        });
+        if !should_queue {
+            let mgr = self.clone();
+            let tid = task_id.clone();
+            tokio::spawn(async move {
+                mgr.run_task(tid).await;
+            });
+        }
 
         Ok(task)
     }
@@ -351,6 +362,7 @@ impl DownloadManager {
         }
         self.save_state().await;
         self.emit_tasks().await;
+        self.promote_queued_tasks().await;
     }
 
     pub async fn resume_task(&self, task_id: &str) {
@@ -392,6 +404,49 @@ impl DownloadManager {
         }
         self.save_state().await;
         self.emit_tasks().await;
+        self.promote_queued_tasks().await;
+    }
+
+    fn run_task_boxed(&self, task_id: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let mgr = self.clone();
+        Box::pin(async move {
+            mgr.run_task(task_id).await;
+        })
+    }
+
+    pub async fn promote_queued_tasks(&self) {
+        let max_conc = self.settings.read().await.max_concurrent_tasks;
+        loop {
+            let next_id = {
+                let mut map = self.tasks.write().await;
+                let active = map.values().filter(|t| t.status == TaskStatus::Downloading).count();
+                if max_conc > 0 && active >= max_conc {
+                    None
+                } else {
+                    let oldest_id = map
+                        .values()
+                        .filter(|t| t.status == TaskStatus::Queued)
+                        .min_by_key(|t| t.created_at)
+                        .map(|t| t.task_id.clone());
+                    if let Some(ref id) = oldest_id {
+                        if let Some(t) = map.get_mut(id) {
+                            t.status = TaskStatus::Downloading;
+                            t.error_message.clear();
+                        }
+                    }
+                    oldest_id
+                }
+            };
+            match next_id {
+                Some(tid) => {
+                    self.save_state().await;
+                    self.emit_tasks().await;
+                    let mgr = self.clone();
+                    tokio::spawn(mgr.run_task_boxed(tid));
+                }
+                None => break,
+            }
+        }
     }
 
     pub async fn pause_all(&self) {
@@ -449,11 +504,14 @@ impl DownloadManager {
         let mut use_insecure_tls = false;
         let mut last_probe_err = String::new();
 
+        let http_client = self.build_http_client(false).await;
+        let insecure_http_client = self.build_http_client(true).await;
+
         for cand in &candidate_urls {
             if stop_flag.load(Ordering::SeqCst) {
                 return;
             }
-            match self.probe_url_with_client(&self.client, cand, &task_snapshot.headers).await {
+            match self.probe_url_with_client(&http_client, cand, &task_snapshot.headers).await {
                 Ok((sz, res, fname, lat)) => {
                     active_url = cand.clone();
                     if sz > 0 {
@@ -473,7 +531,7 @@ impl DownloadManager {
                     last_probe_err = e.clone();
                     let lower_e = e.to_lowercase();
                     if lower_e.contains("certificate") || lower_e.contains("tls") || lower_e.contains("issuer") || lower_e.contains("handshake") {
-                        if let Ok((sz, res, fname, lat)) = self.probe_url_with_client(&self.insecure_client, cand, &task_snapshot.headers).await {
+                        if let Ok((sz, res, fname, lat)) = self.probe_url_with_client(&insecure_http_client, cand, &task_snapshot.headers).await {
                             active_url = cand.clone();
                             if sz > 0 {
                                 probed_size = sz;
@@ -625,7 +683,7 @@ impl DownloadManager {
                 if seg.status == "completed" || (probed_size > 0 && seg.current > seg.end) {
                     continue;
                 }
-                let client = if use_insecure_tls { self.insecure_client.clone() } else { self.client.clone() };
+                let client = if use_insecure_tls { insecure_http_client.clone() } else { http_client.clone() };
                 let url = active_url.clone();
                 let file_ref = file_arc.clone();
                 let tasks_ref = self.tasks.clone();
@@ -1626,6 +1684,11 @@ impl DownloadManager {
             }
         }
 
+        let mgr_promote = self.clone();
+        tokio::spawn(async move {
+            mgr_promote.promote_queued_tasks().await;
+        });
+
         let any_running = self
             .tasks
             .read()
@@ -1840,5 +1903,71 @@ impl DownloadManager {
                 }
             }
         }
+    }
+
+    pub async fn build_http_client(&self, insecure: bool) -> reqwest::Client {
+        let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
+        if !proxy_url.is_empty() {
+            if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
+                if let Ok(c) = reqwest::Client::builder()
+                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.0")
+                    .connect_timeout(Duration::from_secs(15))
+                    .danger_accept_invalid_certs(insecure)
+                    .proxy(proxy)
+                    .build()
+                {
+                    return c;
+                }
+            }
+        }
+        if insecure {
+            self.insecure_client.clone()
+        } else {
+            self.client.clone()
+        }
+    }
+
+    pub async fn convert_media(&self, task_id: &str, target_ext: &str) -> Result<String, String> {
+        let ext = target_ext.trim().trim_start_matches('.').to_lowercase();
+        if !matches!(ext.as_str(), "mp4" | "mkv" | "mp3" | "wav" | "gif") {
+            return Err("Unsupported target format".to_string());
+        }
+        let save_path = self
+            .tasks
+            .read()
+            .await
+            .get(task_id)
+            .map(|t| t.save_path.clone())
+            .ok_or_else(|| "Task not found".to_string())?;
+        let src = PathBuf::from(&save_path);
+        if !src.exists() {
+            return Err("Source file does not exist".to_string());
+        }
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("converted");
+        let out_path = src.parent().unwrap_or_else(|| Path::new(".")).join(format!("{}_converted.{}", stem, ext));
+        let out_str = out_path.to_string_lossy().to_string();
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-y", "-i", &save_path]);
+        if ext == "mp3" {
+            cmd.args(["-vn", "-b:a", "320k"]);
+        } else if ext == "gif" {
+            cmd.args(["-vf", "fps=12,scale=640:-1:flags=lanczos"]);
+        }
+        cmd.arg(&out_str);
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| format!("ffmpeg failed to launch (ensure ffmpeg is installed): {}", e))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("ffmpeg conversion failed: {}", err.lines().last().unwrap_or("unknown error")));
+        }
+        Ok(out_str)
     }
 }

@@ -52,6 +52,7 @@ export interface AppSettings {
   schedule_enabled: boolean;
   schedule_start_time: string;
   schedule_stop_time: string;
+  proxy_url: string;
 }
 
 export interface UpdateInfo {

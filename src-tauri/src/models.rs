@@ -116,6 +116,8 @@ pub struct AppSettings {
     pub schedule_start_time: String,
     #[serde(default = "default_sched_stop")]
     pub schedule_stop_time: String,
+    #[serde(default)]
+    pub proxy_url: String,
 }
 
 impl Default for AppSettings {
@@ -142,6 +144,7 @@ impl Default for AppSettings {
             schedule_enabled: false,
             schedule_start_time: "01:00".to_string(),
             schedule_stop_time: "07:00".to_string(),
+            proxy_url: String::new(),
         }
     }
 }

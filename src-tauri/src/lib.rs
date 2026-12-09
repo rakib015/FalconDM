@@ -68,6 +68,15 @@ async fn update_task_url(
 }
 
 #[tauri::command]
+async fn convert_media(
+    mgr: State<'_, DownloadManager>,
+    task_id: String,
+    target_ext: String,
+) -> Result<String, String> {
+    mgr.convert_media(&task_id, &target_ext).await
+}
+
+#[tauri::command]
 async fn pause_all(mgr: State<'_, DownloadManager>) -> Result<(), String> {
     mgr.pause_all().await;
     Ok(())
@@ -352,6 +361,7 @@ pub fn run() {
             resume_task,
             remove_task,
             update_task_url,
+            convert_media,
             pause_all,
             resume_all,
             clear_failed,

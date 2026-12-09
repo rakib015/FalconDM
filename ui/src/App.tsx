@@ -80,6 +80,8 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [expectedHash, setExpectedHash] = useState("");
+  const [convertStatus, setConvertStatus] = useState("");
 
   const [confirmPrompt, setConfirmPrompt] = useState<{
     url: string;
@@ -899,6 +901,57 @@ export default function App() {
                     <strong>MD5:</strong> {selectedTask.md5}
                   </div>
                 )}
+                <input
+                  className="input"
+                  style={{ marginTop: 4, fontSize: 11, padding: "5px 8px" }}
+                  placeholder="Paste expected MD5 or SHA-256 to compare..."
+                  value={expectedHash}
+                  onChange={(e) => setExpectedHash(e.target.value)}
+                />
+                {expectedHash.trim() && (selectedTask.sha256 || selectedTask.md5) && (() => {
+                  const exp = expectedHash.trim().toLowerCase();
+                  const matched =
+                    exp === selectedTask.sha256?.toLowerCase() ||
+                    exp === selectedTask.md5?.toLowerCase();
+                  return (
+                    <div style={{ fontSize: 11, fontWeight: 700, color: matched ? "#10b981" : "#ef4444" }}>
+                      {matched ? "✓ Checksum Match Verified" : "✗ Checksum Mismatch"}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+            {selectedTask.status === "Completed" && (selectedTask.category === "Video" || selectedTask.category === "Music") && (
+              <div className="dl-card" style={{ cursor: "default" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700 }}>Convert Media (FFmpeg)</span>
+                <div className="seg-pills" style={{ marginTop: 2 }}>
+                  {["mp4", "mkv", "mp3", "wav", "gif"].map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className="seg-pill-btn"
+                      onClick={async () => {
+                        setConvertStatus(`Converting to .${fmt}...`);
+                        try {
+                          const out = await invoke<string>("convert_media", {
+                            taskId: selectedTask.task_id,
+                            targetExt: fmt,
+                          });
+                          setConvertStatus(`✓ Saved: ${out.split(/[\\/]/).pop()}`);
+                        } catch (err) {
+                          setConvertStatus(`✗ ${String(err)}`);
+                        }
+                      }}
+                    >
+                      {fmt.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+                {convertStatus && (
+                  <div style={{ fontSize: 10.5, color: convertStatus.startsWith("✓") ? "#10b981" : "var(--text-secondary)" }}>
+                    {convertStatus}
+                  </div>
+                )}
               </div>
             )}
           </aside>
@@ -1331,6 +1384,36 @@ export default function App() {
                   />
                 </div>
               )}
+            </div>
+            <label style={{ fontSize: 12 }}>
+              Custom Proxy URL (HTTP / SOCKS5, optional):
+              <input
+                className="input"
+                style={{ marginTop: 4 }}
+                placeholder="e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080"
+                value={settings.proxy_url || ""}
+                onChange={(e) => setSettings({ ...settings, proxy_url: e.target.value })}
+              />
+            </label>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span>Max Concurrent Downloads:</span>
+                <span style={{ color: "var(--accent)", fontWeight: 600 }}>
+                  {settings.max_concurrent_tasks > 0 ? settings.max_concurrent_tasks : "Unlimited"}
+                </span>
+              </div>
+              <div className="seg-pills">
+                {[1, 2, 3, 5, 0].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`seg-pill-btn ${settings.max_concurrent_tasks === c ? "active" : ""}`}
+                    onClick={() => setSettings({ ...settings, max_concurrent_tasks: c })}
+                  >
+                    {c === 0 ? "Unlimited" : c}
+                  </button>
+                ))}
+              </div>
             </div>
             <label style={{ fontSize: 12 }}>
               When All Downloads Finish:
