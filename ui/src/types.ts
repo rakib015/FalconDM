@@ -46,6 +46,12 @@ export interface AppSettings {
   skipped_update_version: string;
   auto_folder_by_page_title: boolean;
   speed_limit_kbps: number;
+  auto_extract_archives: boolean;
+  post_download_action: string;
+  clipboard_monitor: boolean;
+  schedule_enabled: boolean;
+  schedule_start_time: string;
+  schedule_stop_time: string;
 }
 
 export interface UpdateInfo {

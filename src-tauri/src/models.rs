@@ -80,6 +80,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sched_start() -> String {
+    "01:00".to_string()
+}
+
+fn default_sched_stop() -> String {
+    "07:00".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub default_download_dir: String,
@@ -96,6 +104,18 @@ pub struct AppSettings {
     pub auto_folder_by_page_title: bool,
     #[serde(default)]
     pub speed_limit_kbps: u64,
+    #[serde(default = "default_true")]
+    pub auto_extract_archives: bool,
+    #[serde(default)]
+    pub post_download_action: String,
+    #[serde(default = "default_true")]
+    pub clipboard_monitor: bool,
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default = "default_sched_start")]
+    pub schedule_start_time: String,
+    #[serde(default = "default_sched_stop")]
+    pub schedule_stop_time: String,
 }
 
 impl Default for AppSettings {
@@ -116,6 +136,12 @@ impl Default for AppSettings {
             skipped_update_version: String::new(),
             auto_folder_by_page_title: true,
             speed_limit_kbps: 0,
+            auto_extract_archives: true,
+            post_download_action: "none".to_string(),
+            clipboard_monitor: true,
+            schedule_enabled: false,
+            schedule_start_time: "01:00".to_string(),
+            schedule_stop_time: "07:00".to_string(),
         }
     }
 }

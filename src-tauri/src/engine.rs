@@ -577,6 +577,24 @@ impl DownloadManager {
             t.save_path.clone()
         };
 
+            let parent = Path::new(&save_path).parent().unwrap_or_else(|| Path::new("."));
+            if let Some(free_bytes) = Self::available_disk_space(parent) {
+                if probed_size > 0 && free_bytes < probed_size {
+                    if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                        t.status = TaskStatus::Error;
+                        t.error_message = format!(
+                            "Insufficient disk space ({:.1} MB free, {:.1} MB needed)",
+                            free_bytes as f64 / (1024.0 * 1024.0),
+                            probed_size as f64 / (1024.0 * 1024.0)
+                        );
+                    }
+                    self.save_state().await;
+                    self.emit_tasks().await;
+                    self.cancel_flags.write().await.remove(&task_id);
+                    return;
+                }
+            }
+
         // Pre-allocate output file without blocking the async runtime
         self.emit_tasks().await;
         let sp_clone = save_path.clone();
@@ -690,7 +708,9 @@ impl DownloadManager {
                         }
 
                         let all_completed = !t.segments.is_empty() && t.segments.iter().all(|s| s.status == "completed");
-                        let any_active = t.segments.iter().any(|s| s.status == "downloading" || s.status == "pending");
+                        let any_active = t.segments.iter().any(|s| {
+                            s.status == "downloading" || s.status == "pending" || s.status == "retrying"
+                        });
                         let any_err = t.segments.iter().any(|s| s.status == "error");
 
                         if all_completed {
@@ -720,6 +740,16 @@ impl DownloadManager {
                 let _ = h.await;
             }
             self.cancel_flags.write().await.remove(&task_id);
+            let is_completed = self
+                .tasks
+                .read()
+                .await
+                .get(&task_id)
+                .map(|t| t.status == TaskStatus::Completed)
+                .unwrap_or(false);
+            if is_completed {
+                self.handle_task_finished(&task_id).await;
+            }
         } else {
             if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                 t.status = TaskStatus::Error;
@@ -1014,6 +1044,7 @@ impl DownloadManager {
                         t.downloaded_bytes = meta.len();
                     }
                 }
+                self.handle_task_finished(&task_id).await;
             }
             Ok(Some(err_text)) => {
                 if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
@@ -1493,5 +1524,321 @@ impl DownloadManager {
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_else(|| raw.to_string())
             })
+    }
+
+    pub fn available_disk_space(dir: &Path) -> Option<u64> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetDiskFreeSpaceExW(
+                    lp_directory_name: *const u16,
+                    lp_free_bytes_available_to_caller: *mut u64,
+                    lp_total_number_of_bytes: *mut u64,
+                    lp_total_number_of_free_bytes: *mut u64,
+                ) -> i32;
+            }
+            let target = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+            let wide: Vec<u16> = target
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut free_avail: u64 = 0;
+            let mut total: u64 = 0;
+            let mut total_free: u64 = 0;
+            let ok = unsafe {
+                GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
+            };
+            if ok != 0 {
+                return Some(free_avail);
+            }
+        }
+        let _ = dir;
+        None
+    }
+
+    pub async fn update_task_url(&self, task_id: &str, new_url: String) -> Result<(), String> {
+        let trimmed = new_url.trim().to_string();
+        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+            return Err("URL must start with http:// or https://".to_string());
+        }
+        {
+            let mut map = self.tasks.write().await;
+            let t = map.get_mut(task_id).ok_or_else(|| "Task not found".to_string())?;
+            t.url = trimmed.clone();
+            t.original_url = trimmed;
+            t.error_message.clear();
+        }
+        self.save_state().await;
+        self.emit_tasks().await;
+        Ok(())
+    }
+
+    pub async fn handle_task_finished(&self, task_id: &str) {
+        let (save_path, auto_extract) = {
+            let sp = self.tasks.read().await.get(task_id).map(|t| t.save_path.clone());
+            let extract = self.settings.read().await.auto_extract_archives;
+            (sp, extract)
+        };
+
+        if auto_extract {
+            if let Some(sp) = save_path {
+                let lower = sp.to_lowercase();
+                if lower.ends_with(".zip")
+                    || lower.ends_with(".tar")
+                    || lower.ends_with(".tar.gz")
+                    || lower.ends_with(".tgz")
+                {
+                    let sp_clone = sp.clone();
+                    tokio::spawn(async move {
+                        let p = PathBuf::from(&sp_clone);
+                        let parent = p.parent().unwrap_or_else(|| Path::new("."));
+                        let stem = p
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("extracted");
+                        let dest = parent.join(stem);
+                        let _ = fs::create_dir_all(&dest);
+                        #[cfg(target_os = "windows")]
+                        {
+                            const CREATE_NO_WINDOW: u32 = 0x08000000;
+                            if sp_clone.to_lowercase().ends_with(".zip") {
+                                let ps = format!(
+                                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                                    sp_clone.replace('\'', "''"),
+                                    dest.to_string_lossy().replace('\'', "''")
+                                );
+                                let mut c = Command::new("powershell");
+                                c.args(["-NoProfile", "-Command", &ps]);
+                                c.creation_flags(CREATE_NO_WINDOW);
+                                let _ = c.output().await;
+                            } else {
+                                let mut c = Command::new("tar");
+                                c.args(["-xf", &sp_clone, "-C", &dest.to_string_lossy()]);
+                                c.creation_flags(CREATE_NO_WINDOW);
+                                let _ = c.output().await;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
+        let any_running = self
+            .tasks
+            .read()
+            .await
+            .values()
+            .any(|t| t.status == TaskStatus::Downloading || t.status == TaskStatus::Queued);
+        if !any_running {
+            let action = self.settings.read().await.post_download_action.clone();
+            if matches!(action.as_str(), "shutdown" | "sleep" | "hibernate") {
+                let mut updated = self.settings.read().await.clone();
+                updated.post_download_action = "none".to_string();
+                self.save_settings(updated).await;
+
+                #[cfg(target_os = "windows")]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x08000000;
+                    match action.as_str() {
+                        "shutdown" => {
+                            let mut c = Command::new("shutdown");
+                            c.args(["/s", "/t", "15", "/c", "FalconDM: All downloads completed."]);
+                            c.creation_flags(CREATE_NO_WINDOW);
+                            let _ = c.spawn();
+                        }
+                        "sleep" => {
+                            let mut c = Command::new("rundll32.exe");
+                            c.args(["powrprof.dll,SetSuspendState", "0,1,0"]);
+                            c.creation_flags(CREATE_NO_WINDOW);
+                            let _ = c.spawn();
+                        }
+                        "hibernate" => {
+                            let mut c = Command::new("shutdown");
+                            c.args(["/h"]);
+                            c.creation_flags(CREATE_NO_WINDOW);
+                            let _ = c.spawn();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn read_clipboard_text() -> Option<String> {
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(h_wnd_new_owner: *mut core::ffi::c_void) -> i32;
+            fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(h_mem: *mut core::ffi::c_void) -> *const u16;
+            fn GlobalUnlock(h_mem: *mut core::ffi::c_void) -> i32;
+        }
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let ptr = GlobalLock(handle);
+            if ptr.is_null() {
+                CloseClipboard();
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 4096 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            GlobalUnlock(handle);
+            CloseClipboard();
+            Some(s)
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn read_clipboard_text() -> Option<String> {
+        None
+    }
+
+    fn local_minutes_since_midnight() -> u16 {
+        #[cfg(target_os = "windows")]
+        {
+            #[repr(C)]
+            struct SystemTimeWin {
+                year: u16,
+                month: u16,
+                day_of_week: u16,
+                day: u16,
+                hour: u16,
+                minute: u16,
+                second: u16,
+                milliseconds: u16,
+            }
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+            }
+            let mut st = SystemTimeWin {
+                year: 0, month: 0, day_of_week: 0, day: 0,
+                hour: 0, minute: 0, second: 0, milliseconds: 0,
+            };
+            unsafe { GetLocalTime(&mut st); }
+            return st.hour * 60 + st.minute;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            0
+        }
+    }
+
+    fn parse_hhmm(s: &str) -> Option<u16> {
+        let (h, m) = s.trim().split_once(':')?;
+        let hh: u16 = h.parse().ok()?;
+        let mm: u16 = m.parse().ok()?;
+        if hh < 24 && mm < 60 {
+            Some(hh * 60 + mm)
+        } else {
+            None
+        }
+    }
+
+    pub async fn start_background_services(self) {
+        let mut last_clip = Self::read_clipboard_text().unwrap_or_default();
+        let mut tick: u64 = 0;
+
+        loop {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            tick = tick.wrapping_add(1);
+
+            let settings = self.settings.read().await.clone();
+
+            // 1. Clipboard URL Monitor
+            if settings.clipboard_monitor {
+                if let Some(clip) = Self::read_clipboard_text() {
+                    let trimmed = clip.trim().to_string();
+                    if trimmed != last_clip {
+                        last_clip = trimmed.clone();
+                        let lower = trimmed.to_lowercase();
+                        if (lower.starts_with("http://") || lower.starts_with("https://"))
+                            && !lower.contains('\n')
+                            && trimmed.len() < 1024
+                        {
+                            let path_part = lower.split('?').next().unwrap_or("");
+                            let dl_exts = [
+                                ".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".msi", ".iso",
+                                ".mp4", ".mkv", ".mp3", ".flac", ".pdf", ".apk", ".dmg", ".bin",
+                            ];
+                            let matches_ext = dl_exts.iter().any(|e| path_part.ends_with(e));
+                            let already_tracked = self
+                                .tasks
+                                .read()
+                                .await
+                                .values()
+                                .any(|t| t.original_url == trimmed || t.url == trimmed);
+                            if (matches_ext || is_media_site(&trimmed)) && !already_tracked {
+                                let _ = self
+                                    .prompt_incoming_download(
+                                        trimmed,
+                                        None,
+                                        None,
+                                        None,
+                                        HashMap::new(),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Download Scheduler (every ~30s)
+            if settings.schedule_enabled && tick % 12 == 0 {
+                if let (Some(start), Some(stop)) = (
+                    Self::parse_hhmm(&settings.schedule_start_time),
+                    Self::parse_hhmm(&settings.schedule_stop_time),
+                ) {
+                    let now = Self::local_minutes_since_midnight();
+                    let in_window = if start <= stop {
+                        now >= start && now < stop
+                    } else {
+                        now >= start || now < stop
+                    };
+                    if in_window {
+                        let has_paused = self
+                            .tasks
+                            .read()
+                            .await
+                            .values()
+                            .any(|t| t.status == TaskStatus::Paused);
+                        if has_paused {
+                            self.resume_all().await;
+                        }
+                    } else {
+                        let has_dl = self
+                            .tasks
+                            .read()
+                            .await
+                            .values()
+                            .any(|t| t.status == TaskStatus::Downloading);
+                        if has_dl {
+                            self.pause_all().await;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

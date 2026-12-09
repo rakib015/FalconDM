@@ -864,6 +864,18 @@ export default function App() {
                 <FolderOpen size={12} /> Folder
               </button>
             </div>
+            <button
+              className="btn"
+              style={{ width: "100%", justifyContent: "center" }}
+              onClick={async () => {
+                const fresh = window.prompt("Paste a fresh download URL (keeps downloaded progress):", selectedTask.url);
+                if (fresh && fresh.trim() && fresh.trim() !== selectedTask.url) {
+                  await invoke("update_task_url", { taskId: selectedTask.task_id, newUrl: fresh.trim() });
+                }
+              }}
+            >
+              <RefreshCw size={12} /> Replace Expired URL
+            </button>
 
             {selectedTask.status === "Completed" && (
               <div className="dl-card" style={{ cursor: "default" }}>
@@ -1274,6 +1286,65 @@ export default function App() {
                 onChange={(e) => setSettings({ ...settings, auto_folder_by_page_title: e.target.checked })}
               />
               Auto-organize downloads into page-title subfolder
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={settings.auto_extract_archives}
+                onChange={(e) => setSettings({ ...settings, auto_extract_archives: e.target.checked })}
+              />
+              Auto-extract completed .zip / .tar archives
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={settings.clipboard_monitor}
+                onChange={(e) => setSettings({ ...settings, clipboard_monitor: e.target.checked })}
+              />
+              Clipboard URL Monitor (auto-detect copied links)
+            </label>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={settings.schedule_enabled}
+                    onChange={(e) => setSettings({ ...settings, schedule_enabled: e.target.checked })}
+                  />
+                  Download Scheduler (Daily Active Window)
+                </label>
+              </div>
+              {settings.schedule_enabled && (
+                <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                  <input
+                    type="time"
+                    className="input"
+                    value={settings.schedule_start_time}
+                    onChange={(e) => setSettings({ ...settings, schedule_start_time: e.target.value })}
+                  />
+                  <span style={{ alignSelf: "center", color: "var(--text-secondary)" }}>to</span>
+                  <input
+                    type="time"
+                    className="input"
+                    value={settings.schedule_stop_time}
+                    onChange={(e) => setSettings({ ...settings, schedule_stop_time: e.target.value })}
+                  />
+                </div>
+              )}
+            </div>
+            <label style={{ fontSize: 12 }}>
+              When All Downloads Finish:
+              <select
+                className="input"
+                style={{ marginTop: 4 }}
+                value={settings.post_download_action || "none"}
+                onChange={(e) => setSettings({ ...settings, post_download_action: e.target.value })}
+              >
+                <option value="none">Do Nothing</option>
+                <option value="shutdown">Shut Down PC (15s delay)</option>
+                <option value="sleep">Sleep PC</option>
+                <option value="hibernate">Hibernate PC</option>
+              </select>
             </label>
             <div style={{ fontSize: 12 }}>
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>

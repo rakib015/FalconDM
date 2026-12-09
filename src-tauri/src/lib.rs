@@ -59,6 +59,15 @@ async fn remove_task(
 }
 
 #[tauri::command]
+async fn update_task_url(
+    mgr: State<'_, DownloadManager>,
+    task_id: String,
+    new_url: String,
+) -> Result<(), String> {
+    mgr.update_task_url(&task_id, new_url).await
+}
+
+#[tauri::command]
 async fn pause_all(mgr: State<'_, DownloadManager>) -> Result<(), String> {
     mgr.pause_all().await;
     Ok(())
@@ -246,9 +255,13 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let mgr_async = mgr_setup.clone();
+            let mgr_bg = mgr_setup.clone();
             tauri::async_runtime::spawn(async move {
                 mgr_async.set_app_handle(handle).await;
                 bridge::start_bridge_servers(mgr_async).await;
+            });
+            tauri::async_runtime::spawn(async move {
+                mgr_bg.start_background_services().await;
             });
 
             if let Some(win) = app.get_webview_window("main") {
@@ -338,6 +351,7 @@ pub fn run() {
             pause_task,
             resume_task,
             remove_task,
+            update_task_url,
             pause_all,
             resume_all,
             clear_failed,
