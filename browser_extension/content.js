@@ -123,7 +123,8 @@ document.addEventListener("click", function (e) {
       action: "download",
       url: href,
       filename: candidateName,
-      format_id: ""
+      format_id: "",
+      pageTitle: getPageTitle()
     });
     showToast("⚡ Downloading with FalconDM...");
   }
@@ -456,7 +457,8 @@ function triggerDownload(formatId) {
       action: "download",
       url: targetUrl,
       filename: filename,
-      format_id: formatId
+      format_id: formatId,
+      pageTitle: smartTitle || getPageTitle()
     });
     showToast(formatId === "prompt" ? "⚡ Opening FalconDM Media Downloader..." : `⚡ Downloading: ${smartTitle || "Media"} (${isAudioOnly ? "MP3" : "MP4"})...`);
   } else {

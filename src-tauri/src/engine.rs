@@ -115,20 +115,71 @@ impl DownloadManager {
         }
     }
 
+    pub fn sanitize_folder_component(raw: &str) -> String {
+        let mut clean: String = raw
+            .chars()
+            .map(|c| {
+                if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        clean = clean.trim_matches(|c| c == '.' || c == ' ' || c == '_').to_string();
+        if clean.len() > 64 {
+            clean = clean.chars().take(64).collect::<String>().trim().to_string();
+        }
+        let lower = clean.to_lowercase();
+        if clean.len() < 2
+            || matches!(
+                lower.as_str(),
+                "new tab" | "untitled" | "about:blank" | "download" | "index" | "home"
+            )
+        {
+            return String::new();
+        }
+        clean
+    }
+
+    pub async fn suggested_dir_for_page(&self, page_title: Option<&str>) -> Option<String> {
+        let s = self.settings.read().await;
+        if !s.auto_folder_by_page_title {
+            return None;
+        }
+        let folder_name = page_title
+            .map(Self::sanitize_folder_component)
+            .filter(|n| !n.is_empty())?;
+        let full = PathBuf::from(&s.default_download_dir).join(folder_name);
+        Some(full.to_string_lossy().to_string())
+    }
+
     pub async fn prompt_incoming_download(
         &self,
         url: String,
         filename: Option<String>,
         format_id: Option<String>,
+        page_title: Option<String>,
         headers: HashMap<String, String>,
     ) -> bool {
         let is_media = is_media_site(&url)
             || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
+        let clean_title = page_title
+            .as_deref()
+            .map(Self::sanitize_folder_component)
+            .unwrap_or_default();
+        let suggested_dir = self
+            .suggested_dir_for_page(page_title.as_deref())
+            .await
+            .unwrap_or_default();
         let payload = serde_json::json!({
             "url": url,
             "filename": filename.unwrap_or_default(),
             "format_id": format_id.unwrap_or_default(),
             "is_media": is_media,
+            "page_title": clean_title,
+            "suggested_dir": suggested_dir,
             "headers": headers,
         });
         let mut q = self.pending_prompts.write().await;

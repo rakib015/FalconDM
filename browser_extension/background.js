@@ -261,7 +261,8 @@ if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
 if (browserAPI.runtime && browserAPI.runtime.onMessage) {
   browserAPI.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === "download" && request.url) {
-      sendToFalcon(request.url, sender.tab ? sender.tab.id : null, request.filename || "", request.format_id || "");
+      const titleHint = request.pageTitle || (sender.tab && sender.tab.title) || "";
+      sendToFalcon(request.url, sender.tab ? sender.tab.id : null, request.filename || "", request.format_id || "", 0, titleHint);
       sendResponse({ status: "sent" });
     } else if (request.action === "getTabMediaList") {
       const tabId = request.tabId || (sender.tab ? sender.tab.id : null);
@@ -333,9 +334,10 @@ async function getCookiesForUrl(url, tabUrl = "") {
   return parts.join("; ");
 }
 
-async function sendToFalcon(url, tabId, filename = "", format_id = "", fileSize = 0) {
+async function sendToFalcon(url, tabId, filename = "", format_id = "", fileSize = 0, pageTitle = "") {
   let cookieHeader = "";
   let refererHeader = "";
+  let resolvedPageTitle = (pageTitle || "").trim();
 
   try {
     if (tabId && browserAPI.tabs && browserAPI.tabs.get) {
@@ -346,9 +348,14 @@ async function sendToFalcon(url, tabId, filename = "", format_id = "", fileSize 
         });
       });
       if (tab && tab.url) refererHeader = tab.url;
+      if (!resolvedPageTitle && tab && tab.title) resolvedPageTitle = tab.title.trim();
     }
     cookieHeader = await getCookiesForUrl(url, refererHeader);
   } catch (e) {}
+
+  resolvedPageTitle = resolvedPageTitle
+    .replace(/\s*[-|•]\s*(YouTube|Facebook|Google Chrome|Brave|Microsoft Edge|Mozilla Firefox)$/i, "")
+    .trim();
 
   let originHeader = "";
   if (refererHeader) {
@@ -361,6 +368,7 @@ async function sendToFalcon(url, tabId, filename = "", format_id = "", fileSize 
     url: url,
     filename: filename,
     file_size: fileSize,
+    page_title: resolvedPageTitle,
     headers: {
       "Cookie": cookieHeader,
       "Referer": refererHeader || url,

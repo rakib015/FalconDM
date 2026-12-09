@@ -85,6 +85,7 @@ export default function App() {
     url: string;
     filename: string;
     saveDir: string;
+    pageTitle?: string;
     formatId: string;
     connections: number;
     isMedia: boolean;
@@ -136,7 +137,15 @@ export default function App() {
       return "";
     };
 
-    const openIncomingPrompt = (p: { url: string; filename?: string; format_id?: string; is_media?: boolean; headers?: Record<string, string> }) => {
+    const openIncomingPrompt = (p: {
+      url: string;
+      filename?: string;
+      format_id?: string;
+      is_media?: boolean;
+      page_title?: string;
+      suggested_dir?: string;
+      headers?: Record<string, string>;
+    }) => {
       const isMedia = Boolean(p.is_media);
       const defaultFmt =
         p.format_id && p.format_id.trim()
@@ -145,11 +154,14 @@ export default function App() {
             ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
             : "";
       const initialName = (p.filename && p.filename.trim()) || guessFilenameFromUrl(p.url);
+      const initialSaveDir =
+        (p.suggested_dir && p.suggested_dir.trim()) || settings?.default_download_dir || "";
 
       setConfirmPrompt({
         url: p.url,
         filename: initialName,
-        saveDir: settings?.default_download_dir || "",
+        saveDir: initialSaveDir,
+        pageTitle: p.page_title?.trim() || undefined,
         formatId: defaultFmt,
         connections: settings?.default_threads || 16,
         isMedia,
@@ -370,7 +382,14 @@ export default function App() {
             </label>
 
             <label style={{ fontSize: 12 }}>
-              Save To Folder:
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>Save To Folder:</span>
+                {confirmPrompt.pageTitle && (
+                  <span style={{ fontSize: 10.5, color: "var(--accent)", fontWeight: 600 }}>
+                    Auto-named from page
+                  </span>
+                )}
+              </div>
               <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                 <input
                   className="input"
@@ -917,7 +936,14 @@ export default function App() {
             </label>
 
             <label style={{ fontSize: 12 }}>
-              Save To Folder:
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>Save To Folder:</span>
+                {confirmPrompt.pageTitle && (
+                  <span style={{ fontSize: 10.5, color: "var(--accent)", fontWeight: 600 }}>
+                    Auto-named from page
+                  </span>
+                )}
+              </div>
               <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                 <input
                   className="input"
@@ -1236,6 +1262,14 @@ export default function App() {
                 onChange={(e) => setSettings({ ...settings, auto_check_updates: e.target.checked })}
               />
               Automatically Check for Updates on Startup
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={settings.auto_folder_by_page_title}
+                onChange={(e) => setSettings({ ...settings, auto_folder_by_page_title: e.target.checked })}
+              />
+              Auto-organize downloads into page-title subfolder
             </label>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="btn" onClick={() => setShowSettings(false)}>Cancel</button>

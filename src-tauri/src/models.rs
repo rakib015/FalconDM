@@ -76,6 +76,10 @@ pub struct DownloadTask {
     pub created_at: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub default_download_dir: String,
@@ -88,6 +92,8 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     pub minimize_to_tray: bool,
     pub skipped_update_version: String,
+    #[serde(default = "default_true")]
+    pub auto_folder_by_page_title: bool,
 }
 
 impl Default for AppSettings {
@@ -106,6 +112,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             minimize_to_tray: true,
             skipped_update_version: String::new(),
+            auto_folder_by_page_title: true,
         }
     }
 }

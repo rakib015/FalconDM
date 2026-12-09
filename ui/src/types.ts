@@ -44,6 +44,7 @@ export interface AppSettings {
   auto_check_updates: boolean;
   minimize_to_tray: boolean;
   skipped_update_version: string;
+  auto_folder_by_page_title: boolean;
 }
 
 export interface UpdateInfo {

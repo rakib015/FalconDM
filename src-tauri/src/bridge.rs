@@ -16,6 +16,8 @@ pub struct IncomingDownload {
     pub filename: Option<String>,
     pub format_id: Option<String>,
     #[serde(default)]
+    pub page_title: Option<String>,
+    #[serde(default)]
     pub headers: HashMap<String, String>,
 }
 
@@ -54,6 +56,7 @@ async fn download_post_handler(
             payload.url.clone(),
             payload.filename.clone(),
             payload.format_id.clone(),
+            payload.page_title.clone(),
             payload.headers.clone(),
         )
         .await
@@ -61,8 +64,9 @@ async fn download_post_handler(
         return Json(json!({ "success": true, "prompted": true }));
     }
 
+    let auto_dir = mgr.suggested_dir_for_page(payload.page_title.as_deref()).await;
     match mgr
-        .add_download(payload.url, payload.filename, None, None, payload.format_id, Some(payload.headers))
+        .add_download(payload.url, payload.filename, auto_dir, None, payload.format_id, Some(payload.headers))
         .await
     {
         Ok(task) => {
