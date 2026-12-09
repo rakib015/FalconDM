@@ -243,10 +243,17 @@ if (browserAPI.webRequest && browserAPI.webRequest.onHeadersReceived) {
   }
 }
 
-// Clean up closed tabs
+// Clean up closed or navigated tabs
 if (browserAPI.tabs && browserAPI.tabs.onRemoved) {
   browserAPI.tabs.onRemoved.addListener((tabId) => {
     tabMediaStore.delete(tabId);
+  });
+}
+if (browserAPI.tabs && browserAPI.tabs.onUpdated) {
+  browserAPI.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.url) {
+      tabMediaStore.delete(tabId);
+    }
   });
 }
 
@@ -406,7 +413,8 @@ async function sendToFalcon(url, tabId, filename = "", format_id = "", fileSize 
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(payload)
-            }).then(() => {
+            }).then((res) => {
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
               if (tabId && browserAPI.tabs && browserAPI.tabs.sendMessage) {
                 browserAPI.tabs.sendMessage(tabId, { action: "showToast", message: "⚡ FalconDM started & download queued!" }, () => {});
               }

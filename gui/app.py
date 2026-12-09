@@ -662,7 +662,7 @@ class FalconDMApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("FalconDM v3.0.1 - High Speed Turbo Download Accelerator")
+        self.title("FalconDM v3.0.2 - High Speed Turbo Download Accelerator")
         self.geometry("1260x800")
         self.minsize(1060, 680)
         try:
@@ -953,7 +953,7 @@ class FalconDMApp(ctk.CTk):
         ctk.CTkLabel(title_row, text="FalconDM", font=ctk.CTkFont(family="Segoe UI", size=16, weight="bold"), text_color="#f8fafc").pack(side="left")
         self.lbl_version_pill = ctk.CTkLabel(
             title_row,
-            text="v3.0.1",
+            text="v3.0.2",
             font=ctk.CTkFont(size=9, weight="bold"),
             fg_color=palette["badge_bg"],
             text_color=palette["accent"],
@@ -1298,7 +1298,7 @@ class FalconDMApp(ctk.CTk):
         menu.add_separator()
         menu.add_command(label="📜 View Download Diagnostics & Error Logs", command=self._open_log_viewer)
         menu.add_command(label="🔄 Check for Updates...", command=lambda: self._check_updates_async(silent=False))
-        menu.add_command(label="ℹ️ About FalconDM v3.0.1", command=self._show_about_dialog)
+        menu.add_command(label="ℹ️ About FalconDM v3.0.2", command=self._show_about_dialog)
 
         try:
             x = self.btn_tools.winfo_rootx()
@@ -1376,7 +1376,7 @@ class FalconDMApp(ctk.CTk):
             "• Anti-Corruption Non-Range Fallback & In-Flight Demotion\n"
             "• Multi-Thread Video & Audio Stream Grabber\n"
             "• Automated Queue Scheduler & Dynamic Bandwidth Limiter\n\n"
-            "Status: v3.0.1 Active & Ready"
+            "Status: v3.0.2 Active & Ready"
         )
 
     def _build_sidebar(self):

@@ -1,9 +1,9 @@
 @echo off
-title FalconDM v3.0.1 - Build Windows Installer
+title FalconDM v3.0.2 - Build Windows Installer
 cd /d "%~dp0"
 
 echo ========================================================
-echo    FalconDM v3.0.1 Windows Setup Installer Builder
+echo    FalconDM v3.0.2 Windows Setup Installer Builder
 echo ========================================================
 echo.
 
@@ -39,11 +39,11 @@ if not exist "%ISCC_PATH%" set "ISCC_PATH=%LOCALAPPDATA%\Programs\Antigravity ID
 
 "%ISCC_PATH%" setup.iss
 
-if exist "dist_installer\FalconDM-Setup-v3.0.1.exe" (
+if exist "dist_installer\FalconDM-Setup-v3.0.2.exe" (
     echo.
     echo ========================================================
     echo   [SUCCESS] FalconDM Setup Installer created!
-    echo   File: dist_installer\FalconDM-Setup-v3.0.1.exe
+    echo   File: dist_installer\FalconDM-Setup-v3.0.2.exe
     echo ========================================================
 ) else (
     echo [ERROR] Inno Setup compilation failed!

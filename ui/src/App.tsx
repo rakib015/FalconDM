@@ -126,7 +126,10 @@ export default function App() {
         const fn = u.searchParams.get("filename") || u.searchParams.get("file");
         if (fn && fn.trim()) return fn.trim();
         const seg = u.pathname.split("/").pop() || "";
-        if (seg.includes(".")) return decodeURIComponent(seg);
+        const ext = seg.includes(".") ? seg.split(".").pop() || "" : "";
+        if (ext.length >= 2 && ext.length <= 8 && /^[a-z0-9]+$/i.test(ext) && seg.length <= 160) {
+          return decodeURIComponent(seg);
+        }
       } catch {
         // ignore
       }
@@ -340,7 +343,7 @@ export default function App() {
   if (isPopupMode) {
     const pt = activePopupTaskId ? tasks.find((t) => t.task_id === activePopupTaskId) : null;
     return (
-      <div className="app-shell" style={{ padding: 18, justifyContent: "space-between", gap: 12, borderRadius: 0 }}>
+      <div className="app-shell" style={{ padding: 18, justifyContent: "space-between", gap: 12, borderRadius: 0, overflowY: "auto" }}>
         {confirmPrompt ? (
           <>
             <div className="popup-header" data-tauri-drag-region>
@@ -576,7 +579,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0.1 Fluent Glass</span>
+          <span className="ver-pill">v3.0.2 Fluent Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -740,7 +743,9 @@ export default function App() {
                             <>
                               <span style={{ color: "#10b981", fontWeight: 700 }}>{formatSpeed(task.speed_bps)}</span>
                               <span>
-                                {formatBytes(task.downloaded_bytes)} / {formatBytes(task.file_size)} ({task.progress_pct.toFixed(0)}%)
+                                {task.file_size > 0
+                                  ? `${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.file_size)} (${task.progress_pct.toFixed(0)}%)`
+                                  : formatBytes(task.downloaded_bytes)}
                               </span>
                               <span>ETA {formatEta(task.eta_seconds)}</span>
                             </>
@@ -1196,7 +1201,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.2 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>

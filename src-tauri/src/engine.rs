@@ -384,7 +384,7 @@ impl DownloadManager {
         let mut active_url = task_snapshot.url.clone();
         let mut probed_size = task_snapshot.file_size;
         let mut probed_resumable = task_snapshot.resumable;
-        let mut probed_name = task_snapshot.filename.clone();
+        let mut probed_name: Option<String> = None;
         let mut probed_latency = 0u64;
         let mut probe_ok = false;
         let mut use_insecure_tls = false;
@@ -403,7 +403,7 @@ impl DownloadManager {
                     probed_resumable = res;
                     if let Some(f) = fname {
                         if !f.is_empty() {
-                            probed_name = sanitize_filename(&f);
+                            probed_name = Some(sanitize_filename(&f));
                         }
                     }
                     probed_latency = lat;
@@ -422,7 +422,7 @@ impl DownloadManager {
                             probed_resumable = res;
                             if let Some(f) = fname {
                                 if !f.is_empty() {
-                                    probed_name = sanitize_filename(&f);
+                                    probed_name = Some(sanitize_filename(&f));
                                 }
                             }
                             probed_latency = lat;
@@ -474,11 +474,15 @@ impl DownloadManager {
             t.resumable = probed_resumable;
             t.latency_ms = probed_latency;
             t.num_connections = final_conns;
-            if t.filename == "download.bin" || t.filename == "file" {
-                let parent = Path::new(&t.save_path).parent().unwrap_or_else(|| Path::new("."));
-                t.filename = probed_name.clone();
-                t.category = detect_category(&t.filename, &t.url);
-                t.save_path = parent.join(&t.filename).to_string_lossy().to_string();
+            if let Some(pname) = probed_name {
+                let is_generic = t.filename == "download.bin" || t.filename == "file" || t.filename.len() > 80;
+                if is_generic {
+                    let parent = Path::new(&t.save_path).parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                    let (unique_name, unique_path) = Self::unique_save_path(&parent, &pname);
+                    t.filename = unique_name;
+                    t.category = detect_category(&t.filename, &t.url);
+                    t.save_path = unique_path.to_string_lossy().to_string();
+                }
             }
             if t.segments.is_empty() {
                 if probed_size > 0 && final_conns > 1 {
@@ -638,6 +642,7 @@ impl DownloadManager {
             for h in handles {
                 let _ = h.await;
             }
+            self.cancel_flags.write().await.remove(&task_id);
         } else {
             if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                 t.status = TaskStatus::Error;
@@ -660,36 +665,170 @@ impl DownloadManager {
         seg_atomic: Arc<AtomicU64>,
         req_headers: HashMap<String, String>,
     ) {
-        if let Some(t) = tasks.write().await.get_mut(&task_id) {
-            if let Some(s) = t.segments.get_mut(seg.index) {
-                s.status = "downloading".to_string();
-            }
-        }
+        const MAX_SEGMENT_RETRIES: u32 = 4;
 
-        let mut req = client.get(&url);
-        for (k, v) in &req_headers {
-            let kl = k.to_lowercase();
-            if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
-                req = req.header(k.as_str(), v.as_str());
+        for attempt in 0..=MAX_SEGMENT_RETRIES {
+            if stop_flag.load(Ordering::SeqCst) {
+                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                    if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.status = "paused".to_string();
+                    }
+                }
+                return;
             }
-        }
-        if use_range {
-            req = req.header(RANGE, format!("bytes={}-{}", seg.current, seg.end));
-        }
 
-        match req.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if use_range && resp.status().as_u16() == 200 && seg.index > 0 {
-                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                        t.error_message = "Server ignored Range header on segmented download.".to_string();
-                        if let Some(s) = t.segments.get_mut(seg.index) {
-                            s.status = "error".to_string();
+            if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                if let Some(s) = t.segments.get_mut(seg.index) {
+                    s.status = "downloading".to_string();
+                }
+            }
+
+            let mut req = client.get(&url);
+            for (k, v) in &req_headers {
+                let kl = k.to_lowercase();
+                if !v.trim().is_empty()
+                    && !kl.starts_with("sec-")
+                    && kl != "origin"
+                    && kl != "host"
+                    && kl != "content-length"
+                    && kl != "range"
+                {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+            }
+            if use_range {
+                req = req.header(RANGE, format!("bytes={}-{}", seg.current, seg.end));
+            } else {
+                seg.current = 0;
+                seg_atomic.store(0, Ordering::Relaxed);
+            }
+
+            let retry_reason: String;
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if use_range && resp.status().as_u16() == 200 {
+                        if seg.index > 0 {
+                            if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                t.error_message = "Server ignored Range header on segmented download.".to_string();
+                                if let Some(s) = t.segments.get_mut(seg.index) {
+                                    s.status = "error".to_string();
+                                }
+                            }
+                            return;
+                        }
+                        seg.current = 0;
+                        seg_atomic.store(0, Ordering::Relaxed);
+                    }
+                    let mut stream = resp.bytes_stream();
+                    let mut stream_err: Option<String> = None;
+                    while let Some(item) = stream.next().await {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                if let Some(s) = t.segments.get_mut(seg.index) {
+                                    s.status = "paused".to_string();
+                                }
+                            }
+                            return;
+                        }
+                        match item {
+                            Ok(bytes) => {
+                                let offset = seg.current;
+                                let mut slice = bytes.as_ref();
+                                if use_range && seg.end >= seg.current {
+                                    let max_write = (seg.end - seg.current + 1) as usize;
+                                    if slice.len() > max_write {
+                                        slice = &slice[..max_write];
+                                    }
+                                }
+                                #[cfg(windows)]
+                                let write_res = file.seek_write(slice, offset);
+                                #[cfg(not(windows))]
+                                let write_res: std::io::Result<usize> = Ok(slice.len());
+
+                                match write_res {
+                                    Ok(written) => {
+                                        seg.current += written as u64;
+                                        seg_atomic.store(seg.current, Ordering::Relaxed);
+                                        if use_range && seg.current > seg.end {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                            t.error_message = format!("Disk write failed: {}", e);
+                                            if let Some(s) = t.segments.get_mut(seg.index) {
+                                                s.status = "error".to_string();
+                                            }
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                stream_err = Some(e.to_string());
+                                break;
+                            }
                         }
                     }
-                    return;
+
+                    if let Some(err_msg) = stream_err {
+                        retry_reason = err_msg;
+                    } else {
+                        if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                            if !use_range && t.file_size == 0 {
+                                t.file_size = seg.current;
+                                if let Some(s) = t.segments.get_mut(seg.index) {
+                                    s.end = seg.current.saturating_sub(1);
+                                }
+                            }
+                            if t.error_message.starts_with("Retrying segment") {
+                                t.error_message.clear();
+                            }
+                            if let Some(s) = t.segments.get_mut(seg.index) {
+                                s.current = seg.current;
+                                s.status = "completed".to_string();
+                            }
+                        }
+                        return;
+                    }
                 }
-                let mut stream = resp.bytes_stream();
-                while let Some(item) = stream.next().await {
+                Ok(resp) => {
+                    let code = resp.status();
+                    let code_u16 = code.as_u16();
+                    let is_retryable = code_u16 == 408 || code_u16 == 429 || code.is_server_error();
+                    if !is_retryable {
+                        if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                            t.error_message = format!("HTTP {}", code);
+                            if let Some(s) = t.segments.get_mut(seg.index) {
+                                s.status = "error".to_string();
+                            }
+                        }
+                        return;
+                    }
+                    retry_reason = format!("HTTP {}", code);
+                }
+                Err(e) => {
+                    retry_reason = e.to_string();
+                }
+            }
+
+            if attempt < MAX_SEGMENT_RETRIES {
+                let backoff_secs = 1u64 << attempt;
+                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                    t.error_message = format!(
+                        "Retrying segment #{} ({}/{}) in {}s: {}",
+                        seg.index + 1,
+                        attempt + 1,
+                        MAX_SEGMENT_RETRIES,
+                        backoff_secs,
+                        retry_reason
+                    );
+                    if let Some(s) = t.segments.get_mut(seg.index) {
+                        s.current = seg.current;
+                        s.status = "retrying".to_string();
+                    }
+                }
+                for _ in 0..(backoff_secs * 10) {
                     if stop_flag.load(Ordering::SeqCst) {
                         if let Some(t) = tasks.write().await.get_mut(&task_id) {
                             if let Some(s) = t.segments.get_mut(seg.index) {
@@ -698,77 +837,13 @@ impl DownloadManager {
                         }
                         return;
                     }
-                    match item {
-                        Ok(bytes) => {
-                            let offset = seg.current;
-                            let mut slice = bytes.as_ref();
-                            if use_range && seg.end >= seg.current {
-                                let max_write = (seg.end - seg.current + 1) as usize;
-                                if slice.len() > max_write {
-                                    slice = &slice[..max_write];
-                                }
-                            }
-                            #[cfg(windows)]
-                            let write_res = file.seek_write(slice, offset);
-                            #[cfg(not(windows))]
-                            let write_res: std::io::Result<usize> = Ok(slice.len());
-
-                            match write_res {
-                                Ok(written) => {
-                                    seg.current += written as u64;
-                                    seg_atomic.store(seg.current, Ordering::Relaxed);
-                                    if use_range && seg.current > seg.end {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                                        t.error_message = format!("Disk write failed: {}", e);
-                                        if let Some(s) = t.segments.get_mut(seg.index) {
-                                            s.status = "error".to_string();
-                                        }
-                                    }
-                                    return;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                                t.error_message = e.to_string();
-                                if let Some(s) = t.segments.get_mut(seg.index) {
-                                    s.status = "error".to_string();
-                                }
-                            }
-                            return;
-                        }
-                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
+            } else {
                 if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                    if !use_range && t.file_size == 0 {
-                        t.file_size = seg.current;
-                        if let Some(s) = t.segments.get_mut(seg.index) {
-                            s.end = seg.current.saturating_sub(1);
-                        }
-                    }
+                    t.error_message = retry_reason;
                     if let Some(s) = t.segments.get_mut(seg.index) {
                         s.current = seg.current;
-                        s.status = "completed".to_string();
-                    }
-                }
-            }
-            Ok(resp) => {
-                let code = resp.status();
-                if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                    t.error_message = format!("HTTP {}", code);
-                    if let Some(s) = t.segments.get_mut(seg.index) {
-                        s.status = "error".to_string();
-                    }
-                }
-            }
-            Err(e) => {
-                if let Some(t) = tasks.write().await.get_mut(&task_id) {
-                    t.error_message = e.to_string();
-                    if let Some(s) = t.segments.get_mut(seg.index) {
                         s.status = "error".to_string();
                     }
                 }
@@ -1006,7 +1081,13 @@ impl DownloadManager {
             let mut hreq = client.head(url).timeout(Duration::from_secs(4));
             for (k, v) in req_headers {
                 let kl = k.to_lowercase();
-                if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
+                if !v.trim().is_empty()
+                    && !kl.starts_with("sec-")
+                    && kl != "origin"
+                    && kl != "host"
+                    && kl != "content-length"
+                    && kl != "range"
+                {
                     hreq = hreq.header(k.as_str(), v.as_str());
                 }
             }
@@ -1037,10 +1118,16 @@ impl DownloadManager {
         }
 
         if !head_ok || size == 0 || !resumable {
-            let mut greq = client.get(url).header(RANGE, "bytes=0-0");
+            let mut greq = client.get(url).timeout(Duration::from_secs(10)).header(RANGE, "bytes=0-0");
             for (k, v) in req_headers {
                 let kl = k.to_lowercase();
-                if !v.trim().is_empty() && !kl.starts_with("sec-") && kl != "origin" {
+                if !v.trim().is_empty()
+                    && !kl.starts_with("sec-")
+                    && kl != "origin"
+                    && kl != "host"
+                    && kl != "content-length"
+                    && kl != "range"
+                {
                     greq = greq.header(k.as_str(), v.as_str());
                 }
             }
@@ -1261,8 +1348,10 @@ impl DownloadManager {
             }
             if let Some(segs) = parsed.path_segments() {
                 if let Some(last) = segs.last() {
-                    if !last.is_empty() && last.contains('.') {
-                        return last.to_string();
+                    if let Some((_, ext)) = last.rsplit_once('.') {
+                        if ext.len() >= 2 && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) && last.len() <= 160 {
+                            return last.to_string();
+                        }
                     }
                 }
             }
@@ -1299,6 +1388,12 @@ impl DownloadManager {
         let re = regex::Regex::new(r#"filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?"#).ok()?;
         re.captures(header)
             .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string())
+            .map(|m| {
+                let raw = m.as_str().trim();
+                url::form_urlencoded::parse(format!("f={}", raw).as_bytes())
+                    .next()
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_else(|| raw.to_string())
+            })
     }
 }

@@ -1,4 +1,4 @@
-// FalconDM Browser Integration - Content Script (IDM-Style Media Grabber v2.8.2)
+// FalconDM Browser Integration - Content Script (IDM-Style Media Grabber v3.0.2)
 // Compatible with: Google Chrome, Microsoft Edge, Mozilla Firefox, Brave, Opera, Vivaldi, Arc
 const browserAPI = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
 
@@ -110,7 +110,7 @@ document.addEventListener("click", function (e) {
   if (e.altKey) return;
 
   const href = link.href || link.dataset.href || link.dataset.url || link.dataset.download;
-  if (!href || href.startsWith("javascript:") || href.startsWith("#")) return;
+  if (!href || href.startsWith("javascript:") || href.startsWith("#") || href.startsWith("blob:") || href.startsWith("data:")) return;
 
   const rawText = link.innerText?.trim() || "";
   const nameAttr = link.getAttribute("download") || "";

@@ -116,18 +116,28 @@ pub async fn check_for_updates() -> UpdateInfo {
 pub async fn download_and_install(url: String, filename: String) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .user_agent("FalconDM-v3-Updater")
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let bytes = client
+    let resp = client
         .get(&url)
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Updater download failed with HTTP {}", resp.status()));
+    }
+    let bytes = resp
         .bytes()
         .await
         .map_err(|e| e.to_string())?;
 
-    let path = std::env::temp_dir().join(if filename.is_empty() { "FalconDM-Update.exe" } else { &filename });
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("FalconDM-Update.exe");
+    let path = std::env::temp_dir().join(safe_name);
     let mut f = File::create(&path).map_err(|e| e.to_string())?;
     f.write_all(&bytes).map_err(|e| e.to_string())?;
 
