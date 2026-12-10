@@ -254,6 +254,10 @@ impl DownloadManager {
             let _ = fs::write(&self.settings_path, json);
         }
         *self.settings.write().await = new_settings;
+        let mgr_p = self.clone();
+        tokio::spawn(async move {
+            mgr_p.promote_queued_tasks().await;
+        });
     }
 
     pub async fn list_tasks(&self) -> Vec<DownloadTask> {
@@ -366,28 +370,37 @@ impl DownloadManager {
     }
 
     pub async fn resume_task(&self, task_id: &str) {
-        let should_start = {
+        let max_conc = self.settings.read().await.max_concurrent_tasks;
+        let outcome = {
             let mut map = self.tasks.write().await;
+            let active = map.values().filter(|t| t.status == TaskStatus::Downloading).count();
             if let Some(t) = map.get_mut(task_id) {
                 if t.status != TaskStatus::Completed && t.status != TaskStatus::Downloading {
-                    t.status = TaskStatus::Downloading;
                     t.error_message.clear();
-                    true
+                    if max_conc > 0 && active >= max_conc {
+                        t.status = TaskStatus::Queued;
+                        2 // queued
+                    } else {
+                        t.status = TaskStatus::Downloading;
+                        1 // start now
+                    }
                 } else {
-                    false
+                    0
                 }
             } else {
-                false
+                0
             }
         };
-        if should_start {
+        if outcome > 0 {
             self.save_state().await;
             self.emit_tasks().await;
-            let mgr = self.clone();
-            let tid = task_id.to_string();
-            tokio::spawn(async move {
-                mgr.run_task(tid).await;
-            });
+            if outcome == 1 {
+                let mgr = self.clone();
+                let tid = task_id.to_string();
+                tokio::spawn(async move {
+                    mgr.run_task(tid).await;
+                });
+            }
         }
     }
 
@@ -1066,6 +1079,10 @@ impl DownloadManager {
         } else {
             args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
+        let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
+        if !proxy_url.is_empty() {
+            args.extend(["--proxy".to_string(), proxy_url]);
+        }
         args.push(task.original_url.clone());
 
         let mut run_args = Vec::new();
@@ -1360,12 +1377,20 @@ impl DownloadManager {
     }
 
     pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
+        let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
         let mut cmd = Command::new("yt-dlp");
-        let mut probe_args = Vec::new();
+        let mut probe_args: Vec<String> = Vec::new();
         if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
-            probe_args.push("--no-check-certificates");
+            probe_args.push("--no-check-certificates".to_string());
         }
-        probe_args.extend(["--dump-single-json", "--no-playlist", url]);
+        if !proxy_url.is_empty() {
+            probe_args.extend(["--proxy".to_string(), proxy_url]);
+        }
+        probe_args.extend([
+            "--dump-single-json".to_string(),
+            "--no-playlist".to_string(),
+            url.to_string(),
+        ]);
         cmd.args(&probe_args)
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONUTF8", "1")

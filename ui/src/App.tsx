@@ -82,6 +82,15 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [expectedHash, setExpectedHash] = useState("");
   const [convertStatus, setConvertStatus] = useState("");
+  const [editingUrl, setEditingUrl] = useState(false);
+  const [draftUrl, setDraftUrl] = useState("");
+
+  useEffect(() => {
+    setExpectedHash("");
+    setConvertStatus("");
+    setEditingUrl(false);
+    setDraftUrl("");
+  }, [selectedId]);
 
   const [confirmPrompt, setConfirmPrompt] = useState<{
     url: string;
@@ -594,7 +603,31 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
+      onDrop={async (e) => {
+        e.preventDefault();
+        const text = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
+        if (text && text.trim()) {
+          setAddInput(text.trim());
+          setShowAdd(true);
+          return;
+        }
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          const f = e.dataTransfer.files[0];
+          if (f.name.toLowerCase().endsWith(".txt")) {
+            const content = await f.text();
+            if (content.trim()) {
+              setAddInput(content.trim());
+              setShowAdd(true);
+            }
+          }
+        }
+      }}
+    >
       {/* Custom Windows 11 Mica Titlebar */}
       <div className="titlebar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
@@ -664,6 +697,20 @@ export default function App() {
                 ? `Speed Cap: ${formatSpeed(settings.speed_limit_kbps * 1024)}`
                 : "Rust Zero-Copy Engine"}
             </div>
+            {settings && (
+              <div
+                onClick={() => setShowSettings(true)}
+                title="Click to configure automation & limits"
+                style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6, cursor: "pointer" }}
+              >
+                {settings.clipboard_monitor && <span className="ver-pill">Clipboard</span>}
+                {settings.schedule_enabled && <span className="ver-pill">Scheduled</span>}
+                {settings.auto_extract_archives && <span className="ver-pill">Auto-Unzip</span>}
+                {settings.post_download_action !== "none" && settings.post_download_action && (
+                  <span className="ver-pill" style={{ color: "#f59e0b" }}>After: {settings.post_download_action}</span>
+                )}
+              </div>
+            )}
           </div>
         </aside>
 
@@ -866,18 +913,43 @@ export default function App() {
                 <FolderOpen size={12} /> Folder
               </button>
             </div>
-            <button
-              className="btn"
-              style={{ width: "100%", justifyContent: "center" }}
-              onClick={async () => {
-                const fresh = window.prompt("Paste a fresh download URL (keeps downloaded progress):", selectedTask.url);
-                if (fresh && fresh.trim() && fresh.trim() !== selectedTask.url) {
-                  await invoke("update_task_url", { taskId: selectedTask.task_id, newUrl: fresh.trim() });
-                }
-              }}
-            >
-              <RefreshCw size={12} /> Replace Expired URL
-            </button>
+            {editingUrl ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ fontSize: 11.5 }}
+                  placeholder="Paste fresh http:// or https:// URL..."
+                  value={draftUrl}
+                  onChange={(e) => setDraftUrl(e.target.value)}
+                />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="btn btn-primary"
+                    style={{ flex: 1, justifyContent: "center" }}
+                    onClick={async () => {
+                      if (draftUrl.trim() && draftUrl.trim() !== selectedTask.url) {
+                        await invoke("update_task_url", { taskId: selectedTask.task_id, newUrl: draftUrl.trim() });
+                      }
+                      setEditingUrl(false);
+                    }}
+                  >
+                    Save URL
+                  </button>
+                  <button className="btn" onClick={() => setEditingUrl(false)}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <button
+                className="btn"
+                style={{ width: "100%", justifyContent: "center" }}
+                onClick={() => {
+                  setDraftUrl(selectedTask.url);
+                  setEditingUrl(true);
+                }}
+              >
+                <RefreshCw size={12} /> Replace Expired URL
+              </button>
+            )}
 
             {selectedTask.status === "Completed" && (
               <div className="dl-card" style={{ cursor: "default" }}>
