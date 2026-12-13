@@ -35,6 +35,7 @@ Name: "browserintegration"; Description: "Register browser integration (Chrome, 
 
 [Files]
 Source: "src-tauri\target\release\falcondm.exe"; DestDir: "{app}"; DestName: "FalconDM.exe"; Flags: ignoreversion
+Source: "bin\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "install_extension.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install_extension.ps1"; DestDir: "{app}"; Flags: ignoreversion

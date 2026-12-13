@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 static YT_DLP_NO_CHECK_CERT: AtomicBool = AtomicBool::new(false);
+static TOOL_INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
@@ -1079,6 +1080,24 @@ impl DownloadManager {
         } else {
             args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
+        let yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id)).await {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    t.status = TaskStatus::Error;
+                    t.error_message = e;
+                }
+                self.save_state().await;
+                self.emit_tasks().await;
+                self.promote_queued_tasks().await;
+                return;
+            }
+        };
+        if let Some(ffmpeg_exe) = self.ensure_ffmpeg(Some(&task_id)).await {
+            if let Some(dir) = ffmpeg_exe.parent() {
+                args.extend(["--ffmpeg-location".to_string(), dir.to_string_lossy().to_string()]);
+            }
+        }
         let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
         if !proxy_url.is_empty() {
             args.extend(["--proxy".to_string(), proxy_url]);
@@ -1091,7 +1110,7 @@ impl DownloadManager {
         }
         run_args.extend(args.clone());
 
-        let mut outcome = self.run_yt_dlp_stream(&task_id, &run_args, &stop_flag).await;
+        let mut outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &run_args, &stop_flag).await;
         if !YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
             if let Ok(Some(ref err_text)) = outcome {
                 let lower = err_text.to_lowercase();
@@ -1102,7 +1121,7 @@ impl DownloadManager {
                     YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
                     let mut retry_args = vec!["--no-check-certificates".to_string()];
                     retry_args.extend(args);
-                    outcome = self.run_yt_dlp_stream(&task_id, &retry_args, &stop_flag).await;
+                    outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &retry_args, &stop_flag).await;
                 }
             }
         }
@@ -1151,10 +1170,11 @@ impl DownloadManager {
     async fn run_yt_dlp_stream(
         &self,
         task_id: &str,
+        yt_dlp_bin: &Path,
         args: &[String],
         stop_flag: &Arc<AtomicBool>,
     ) -> Result<Option<String>, String> {
-        let mut cmd = Command::new("yt-dlp");
+        let mut cmd = Command::new(yt_dlp_bin);
         cmd.args(args)
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONUTF8", "1")
@@ -1378,13 +1398,17 @@ impl DownloadManager {
 
     pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
         let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
-        let mut cmd = Command::new("yt-dlp");
+        let yt_dlp_bin = match self.ensure_yt_dlp(None).await {
+            Ok(p) => p,
+            Err(_) => PathBuf::from("yt-dlp"),
+        };
+        let mut cmd = Command::new(&yt_dlp_bin);
         let mut probe_args: Vec<String> = Vec::new();
         if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
             probe_args.push("--no-check-certificates".to_string());
         }
         if !proxy_url.is_empty() {
-            probe_args.extend(["--proxy".to_string(), proxy_url]);
+            probe_args.extend(["--proxy".to_string(), proxy_url.clone()]);
         }
         probe_args.extend([
             "--dump-single-json".to_string(),
@@ -1432,8 +1456,13 @@ impl DownloadManager {
                     || err_str.contains("ssl:")
                 {
                     YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
-                    let mut retry = Command::new("yt-dlp");
-                    retry.args(["--no-check-certificates", "--dump-single-json", "--no-playlist", url])
+                    let mut retry = Command::new(&yt_dlp_bin);
+                    let mut rargs = vec!["--no-check-certificates".to_string()];
+                    if !proxy_url.is_empty() {
+                        rargs.extend(["--proxy".to_string(), proxy_url.clone()]);
+                    }
+                    rargs.extend(["--dump-single-json".to_string(), "--no-playlist".to_string(), url.to_string()]);
+                    retry.args(&rargs)
                         .env("PYTHONUNBUFFERED", "1")
                         .env("PYTHONUTF8", "1")
                         .env("PYTHONIOENCODING", "utf-8");
@@ -1972,7 +2001,11 @@ impl DownloadManager {
         let out_path = src.parent().unwrap_or_else(|| Path::new(".")).join(format!("{}_converted.{}", stem, ext));
         let out_str = out_path.to_string_lossy().to_string();
 
-        let mut cmd = Command::new("ffmpeg");
+        let ffmpeg_bin = self
+            .ensure_ffmpeg(Some(task_id))
+            .await
+            .ok_or_else(|| "Could not find or install ffmpeg.exe".to_string())?;
+        let mut cmd = Command::new(&ffmpeg_bin);
         cmd.args(["-y", "-i", &save_path]);
         if ext == "mp3" {
             cmd.args(["-vn", "-b:a", "320k"]);
@@ -1994,5 +2027,184 @@ impl DownloadManager {
             return Err(format!("ffmpeg conversion failed: {}", err.lines().last().unwrap_or("unknown error")));
         }
         Ok(out_str)
+    }
+
+    fn find_existing_binary(name: &str) -> Option<PathBuf> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let direct = dir.join(name);
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let sub = dir.join("bin").join(name);
+                if sub.is_file() {
+                    return Some(sub);
+                }
+            }
+        }
+        if let Some(local) = dirs::data_local_dir() {
+            let bin_path = local.join("FalconDM").join("bin").join(name);
+            if bin_path.is_file() {
+                return Some(bin_path);
+            }
+            if name.eq_ignore_ascii_case("ffmpeg.exe") {
+                let winget_dir = local.join("Microsoft").join("WinGet").join("Packages");
+                if let Ok(pkgs) = fs::read_dir(&winget_dir) {
+                    for entry in pkgs.flatten() {
+                        if entry.file_name().to_string_lossy().contains("FFmpeg") {
+                            if let Ok(sub) = fs::read_dir(entry.path()) {
+                                for inner in sub.flatten() {
+                                    let cand = inner.path().join("bin").join("ffmpeg.exe");
+                                    if cand.is_file() {
+                                        return Some(cand);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if name.eq_ignore_ascii_case("yt-dlp.exe") {
+                let py_dir = local.join("Programs").join("Python");
+                if let Ok(pys) = fs::read_dir(&py_dir) {
+                    for entry in pys.flatten() {
+                        let cand = entry.path().join("Scripts").join("yt-dlp.exe");
+                        if cand.is_file() {
+                            return Some(cand);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(path_env) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_env) {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    pub async fn ensure_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
+            return Ok(p);
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
+            return Ok(p);
+        }
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        let dest = bin_dir.join("yt-dlp.exe");
+        let tmp = bin_dir.join("yt-dlp.exe.part");
+
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.write().await.get_mut(tid) {
+                t.error_message = "Installing media engine (yt-dlp.exe)...".to_string();
+            }
+            self.emit_tasks().await;
+        }
+
+        let client = self.build_http_client(false).await;
+        let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+        let resp = client
+            .get(url)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download yt-dlp.exe: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("yt-dlp.exe download failed with HTTP {}", resp.status()));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading yt-dlp.exe payload: {}", e))?;
+        fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing yt-dlp.exe: {}", e))?;
+        fs::rename(&tmp, &dest).map_err(|e| format!("Failed saving yt-dlp.exe: {}", e))?;
+
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.write().await.get_mut(tid) {
+                t.error_message.clear();
+            }
+            self.emit_tasks().await;
+        }
+        Ok(dest)
+    }
+
+    pub async fn ensure_ffmpeg(&self, task_id: Option<&str>) -> Option<PathBuf> {
+        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
+            return Some(p);
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
+            return Some(p);
+        }
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        let dest_ffmpeg = bin_dir.join("ffmpeg.exe");
+
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.write().await.get_mut(tid) {
+                t.error_message = "Installing FFmpeg media muxer (one-time setup)...".to_string();
+            }
+            self.emit_tasks().await;
+        }
+
+        let zip_path = std::env::temp_dir().join("falcondm_ffmpeg.zip");
+        let client = self.build_http_client(false).await;
+        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+        let ok = match client.get(url).timeout(Duration::from_secs(180)).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(bytes) => fs::write(&zip_path, &bytes).is_ok(),
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let ps = format!(
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+                 $z = [System.IO.Compression.ZipFile]::OpenRead('{}'); \
+                 foreach ($e in $z.Entries) {{ \
+                   if ($e.Name -in @('ffmpeg.exe','ffprobe.exe')) {{ \
+                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '{}' $e.Name), $true) \
+                   }} \
+                 }}; \
+                 $z.Dispose()",
+                zip_path.to_string_lossy().replace('\'', "''"),
+                bin_dir.to_string_lossy().replace('\'', "''")
+            );
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", &ps]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.output().await;
+        }
+        let _ = fs::remove_file(&zip_path);
+
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.write().await.get_mut(tid) {
+                t.error_message.clear();
+            }
+            self.emit_tasks().await;
+        }
+        if dest_ffmpeg.is_file() {
+            Some(dest_ffmpeg)
+        } else {
+            None
+        }
     }
 }

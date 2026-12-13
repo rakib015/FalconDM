@@ -529,7 +529,13 @@ export default function App() {
               <div className="popup-stat">
                 <span className="popup-stat-label">ETA</span>
                 <span className="popup-stat-val">
-                  {pt.status !== "Completed" && pt.status !== "Error" && pt.eta_seconds > 0 ? formatEta(pt.eta_seconds) : `${pt.num_connections}x`}
+                  {pt.status === "Completed"
+                    ? "Done"
+                    : pt.status === "Error"
+                      ? "--:--"
+                      : pt.eta_seconds > 0
+                        ? formatEta(pt.eta_seconds)
+                        : "--:--"}
                 </span>
               </div>
             </div>
