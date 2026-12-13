@@ -8,7 +8,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Browser = "chrome"
+    [string]$Browser = "auto"
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -94,8 +94,17 @@ if (Test-Path $ExtDir) {
     Set-Clipboard -Value $ExtDir
     Write-Host "[OK] Extension path copied to Clipboard: $ExtDir" -ForegroundColor Green
 }
-Write-Host "[OK] Extension path copied to Clipboard: $ExtDir" -ForegroundColor Green
 Write-Host ""
+
+# Auto-detect running/installed browser if -Browser is "auto"
+if ($Browser.ToLower() -eq "auto") {
+    if (Get-Process -Name "brave" -ErrorAction SilentlyContinue) { $Browser = "brave" }
+    elseif (Get-Process -Name "chrome" -ErrorAction SilentlyContinue) { $Browser = "chrome" }
+    elseif (Get-Process -Name "msedge" -ErrorAction SilentlyContinue) { $Browser = "edge" }
+    elseif (Test-Path "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe") { $Browser = "brave" }
+    elseif (Test-Path "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe") { $Browser = "brave" }
+    else { $Browser = "chrome" }
+}
 
 # Launch Browser
 $urls = @{
@@ -109,7 +118,13 @@ $urls = @{
 if ($Browser.ToLower() -ne "none") {
     $targetUrl = $urls[$Browser.ToLower()]
     if (-not $targetUrl) { $targetUrl = "chrome://extensions" }
-    Start-Process $targetUrl -ErrorAction SilentlyContinue
+    if ($Browser.ToLower() -eq "brave") {
+        $braveExe = @("$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($braveExe) { Start-Process $braveExe -ArgumentList $targetUrl -ErrorAction SilentlyContinue }
+        else { Start-Process $targetUrl -ErrorAction SilentlyContinue }
+    } else {
+        Start-Process $targetUrl -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "========================================================================" -ForegroundColor Cyan
@@ -118,5 +133,6 @@ Write-Host "  1. Turn ON 'Developer mode' toggle switch at the top-right." -Fore
 Write-Host "  2. Click 'Load unpacked' button." -ForegroundColor White
 Write-Host "  3. In the folder dialog, press Ctrl + V (path is in your clipboard!)" -ForegroundColor White
 Write-Host "  4. Hit Enter or click 'Select Folder'." -ForegroundColor White
+Write-Host "  5. IMPORTANT: Keep 'Developer mode' ON so the browser keeps it on restart." -ForegroundColor Yellow
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host "FalconDM will now intercept downloads and show video grabbers!" -ForegroundColor Green
