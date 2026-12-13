@@ -1,35 +1,37 @@
 :root {
-  --mica-bg: rgba(20, 25, 38, 0.78);
-  --mica-sidebar: rgba(14, 18, 29, 0.62);
+  --mica-bg: rgba(14, 19, 32, 0.80);
+  --mica-sidebar: rgba(10, 14, 24, 0.66);
   --card-bg: rgba(255, 255, 255, 0.055);
-  --card-hover: rgba(255, 255, 255, 0.095);
-  --card-selected: rgba(37, 99, 235, 0.16);
-  --border: rgba(255, 255, 255, 0.10);
-  --border-strong: rgba(59, 130, 246, 0.45);
+  --card-hover: rgba(255, 255, 255, 0.105);
+  --card-selected: rgba(56, 189, 248, 0.14);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(56, 189, 248, 0.52);
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
-  --accent: #60a5fa;
+  --accent: #38bdf8;
   --accent-solid: #2563eb;
-  --pill-bg: rgba(255, 255, 255, 0.07);
-  --modal-bg: rgba(15, 20, 32, 0.94);
-  --shadow: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --pill-bg: rgba(255, 255, 255, 0.075);
+  --modal-bg: rgba(13, 18, 30, 0.94);
+  --shadow: 0 28px 72px rgba(0, 0, 0, 0.60), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --spatial-shadow: 0 18px 42px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 body.light {
-  --mica-bg: rgba(248, 250, 252, 0.84);
-  --mica-sidebar: rgba(238, 242, 249, 0.72);
-  --card-bg: rgba(255, 255, 255, 0.72);
-  --card-hover: rgba(255, 255, 255, 0.95);
+  --mica-bg: rgba(246, 249, 254, 0.86);
+  --mica-sidebar: rgba(235, 241, 250, 0.76);
+  --card-bg: rgba(255, 255, 255, 0.74);
+  --card-hover: rgba(255, 255, 255, 0.96);
   --card-selected: rgba(37, 99, 235, 0.10);
   --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(37, 99, 235, 0.45);
+  --border-strong: rgba(37, 99, 235, 0.48);
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --accent: #2563eb;
   --accent-solid: #2563eb;
   --pill-bg: rgba(15, 23, 42, 0.06);
-  --modal-bg: rgba(255, 255, 255, 0.95);
-  --shadow: 0 20px 56px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --modal-bg: rgba(255, 255, 255, 0.96);
+  --shadow: 0 22px 58px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --spatial-shadow: 0 16px 36px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 * {
@@ -243,6 +245,81 @@ html, body, #root {
   gap: 12px;
   overflow: hidden;
   position: relative;
+  background:
+    radial-gradient(620px circle at 88% -10%, rgba(56, 189, 248, 0.12), transparent 55%),
+    radial-gradient(480px circle at 8% 105%, rgba(99, 102, 241, 0.10), transparent 55%);
+}
+
+/* Antigravity Spatial Telemetry Ribbon */
+.spatial-ribbon {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1.25fr;
+  gap: 10px;
+  flex-shrink: 0;
+  perspective: 950px;
+}
+
+.spatial-card {
+  background: var(--card-bg);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 11px 14px;
+  box-shadow: var(--spatial-shadow);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  transform: translateZ(0);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s, background 0.2s;
+  animation: dominoFloatIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.spatial-card:hover {
+  transform: translateY(-3px) rotateX(1.8deg);
+  border-color: var(--border-strong);
+  background: var(--card-hover);
+}
+
+.spatial-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hero-orb {
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 14px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.24), rgba(56, 189, 248, 0.18));
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 20px 44px rgba(37, 99, 235, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  display: grid;
+  place-items: center;
+  transform: perspective(600px) rotateX(8deg) rotateY(-6deg);
+  animation: gentleFloat 4.2s ease-in-out infinite;
+}
+
+@keyframes dominoFloatIn {
+  0% {
+    opacity: 0;
+    transform: perspective(900px) translateY(14px) rotateX(4deg) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(900px) translateY(0) rotateX(0deg) scale(1);
+  }
+}
+
+@keyframes gentleFloat {
+  0%, 100% { transform: perspective(600px) translateY(0px) rotateX(8deg) rotateY(-6deg); }
+  50% { transform: perspective(600px) translateY(-6px) rotateX(4deg) rotateY(4deg); }
 }
 
 .toolbar {
@@ -322,19 +399,37 @@ html, body, #root {
 
 .dl-card {
   background: var(--card-bg);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px 15px;
+  border-radius: 14px;
+  padding: 13px 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s, border-color 0.16s;
+  animation: dominoFloatIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 40ms);
 }
-.dl-card:hover { background: var(--card-hover); }
+.dl-card:hover {
+  background: var(--card-hover);
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.20);
+}
 .dl-card.selected {
   background: var(--card-selected);
   border-color: var(--border-strong);
+  box-shadow: 0 14px 32px rgba(37, 99, 235, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spatial-card, .dl-card, .hero-orb, .indeterminate-bar {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
 }
 
 .dl-top {

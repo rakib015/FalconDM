@@ -294,7 +294,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.0 — Fluent Glass")
+                .tooltip("FalconDM v3.0.4 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -381,5 +381,5 @@ pub fn run() {
             window_close,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FalconDM v3.0");
+        .expect("error while running FalconDM v3.0.4");
 }

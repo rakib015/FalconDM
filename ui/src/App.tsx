@@ -84,6 +84,8 @@ export default function App() {
   const [convertStatus, setConvertStatus] = useState("");
   const [editingUrl, setEditingUrl] = useState(false);
   const [draftUrl, setDraftUrl] = useState("");
+  const [quickUrl, setQuickUrl] = useState("");
+  const [speedHistory, setSpeedHistory] = useState<number[]>(() => Array(24).fill(0));
 
   useEffect(() => {
     setExpectedHash("");
@@ -314,6 +316,25 @@ export default function App() {
     () => tasks.filter((t) => t.status === "Downloading").reduce((acc, t) => acc + t.speed_bps, 0),
     [tasks]
   );
+
+  useEffect(() => {
+    setSpeedHistory((prev) => [...prev.slice(-23), totalSpeed]);
+  }, [totalSpeed]);
+
+  const sparklinePoints = useMemo(() => {
+    const maxVal = Math.max(...speedHistory, 1024 * 64);
+    const w = 180;
+    const h = 34;
+    const pts = speedHistory.map((v, i) => {
+      const x = (i / Math.max(1, speedHistory.length - 1)) * w;
+      const y = h - Math.min(1, v / maxVal) * (h - 6) - 3;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    return {
+      line: pts.join(" "),
+      area: `0,${h} ${pts.join(" ")} ${w},${h}`,
+    };
+  }, [speedHistory]);
 
   const handleAddSubmit = async () => {
     const raw = addInput.trim();
@@ -639,7 +660,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0.2 Fluent Glass</span>
+          <span className="ver-pill">v3.0.4 Spatial Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -691,6 +712,33 @@ export default function App() {
               <span className="badge">{item.count}</span>
             </div>
           ))}
+
+          <div style={{ display: "flex", gap: 4, marginTop: 8 }}>
+            <button
+              className="btn"
+              style={{ flex: 1, padding: "5px 4px", fontSize: 10.5, justifyContent: "center" }}
+              onClick={() => invoke("resume_all")}
+              title="Resume all paused/queued downloads"
+            >
+              <Play size={11} /> Resume
+            </button>
+            <button
+              className="btn"
+              style={{ flex: 1, padding: "5px 4px", fontSize: 10.5, justifyContent: "center" }}
+              onClick={() => invoke("pause_all")}
+              title="Pause all active downloads"
+            >
+              <Pause size={11} /> Pause
+            </button>
+            <button
+              className="btn"
+              style={{ flex: 1, padding: "5px 4px", fontSize: 10.5, justifyContent: "center" }}
+              onClick={() => invoke("clear_completed")}
+              title="Remove completed items from list"
+            >
+              Clear
+            </button>
+          </div>
 
           <div className="sidebar-speed-card">
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, fontWeight: 700, color: "#10b981" }}>
@@ -766,23 +814,121 @@ export default function App() {
             </div>
           </div>
 
+          {/* Antigravity Spatial Telemetry Ribbon */}
+          <div className="spatial-ribbon">
+            <div className="spatial-card">
+              <div className="spatial-label">
+                <span>Live Velocity</span>
+                <span style={{ color: totalSpeed > 0 ? "#10b981" : "var(--text-secondary)" }}>
+                  {counts.Downloading} Active
+                </span>
+              </div>
+              <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: "var(--accent)", lineHeight: 1.1 }}>
+                    {formatSpeed(totalSpeed)}
+                  </div>
+                  <div style={{ fontSize: 10, color: "var(--text-secondary)", marginTop: 2 }}>
+                    {settings && settings.speed_limit_kbps > 0
+                      ? `Cap ${formatSpeed(settings.speed_limit_kbps * 1024)}`
+                      : "Max Turbo • Auto 32x"}
+                  </div>
+                </div>
+                <svg viewBox="0 0 180 34" width="110" height="30" style={{ overflow: "visible" }}>
+                  <defs>
+                    <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.45" />
+                      <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.0" />
+                    </linearGradient>
+                  </defs>
+                  <polygon points={sparklinePoints.area} fill="url(#sparkFill)" />
+                  <polyline
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={sparklinePoints.line}
+                  />
+                </svg>
+              </div>
+            </div>
+
+            <div className="spatial-card">
+              <div className="spatial-label">
+                <span>Queue Pulse</span>
+                <span>Aria2 :6800</span>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 2 }}>
+                <div style={{ fontSize: 12, fontWeight: 700 }}>
+                  <span style={{ color: "#10b981" }}>{counts.Completed}</span>
+                  <span style={{ color: "var(--text-secondary)", fontWeight: 500 }}> Done</span>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 700 }}>
+                  <span style={{ color: "#f59e0b" }}>{counts.Paused}</span>
+                  <span style={{ color: "var(--text-secondary)", fontWeight: 500 }}> Paused</span>
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 700 }}>
+                  <span style={{ color: "#ef4444" }}>{counts.Error}</span>
+                  <span style={{ color: "var(--text-secondary)", fontWeight: 500 }}> Failed</span>
+                </div>
+              </div>
+              <div style={{ fontSize: 10, color: "var(--text-secondary)" }}>
+                Self-healing yt-dlp + FFmpeg ready
+              </div>
+            </div>
+
+            <div className="spatial-card">
+              <div className="spatial-label">
+                <span>Instant Drop & Grab</span>
+                <span>Drag & Drop OK</span>
+              </div>
+              <form
+                style={{ display: "flex", gap: 6 }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const u = quickUrl.trim();
+                  if (!u) return;
+                  await invoke("add_download", {
+                    rawUrl: u,
+                    connections: settings?.default_threads || 16,
+                  }).catch(() => {});
+                  setQuickUrl("");
+                }}
+              >
+                <input
+                  className="input"
+                  style={{ padding: "5px 10px", fontSize: 11.5, borderRadius: 999 }}
+                  placeholder="Paste URL & press Enter..."
+                  value={quickUrl}
+                  onChange={(e) => setQuickUrl(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primary" style={{ padding: "5px 11px", fontSize: 11 }}>
+                  <Zap size={11} /> Go
+                </button>
+              </form>
+            </div>
+          </div>
+
           {/* Download Cards */}
           <div className="download-list">
             {filteredTasks.length === 0 ? (
-              <div style={{ margin: "auto", textAlign: "center", color: "var(--text-secondary)", padding: 40 }}>
-                <Layers size={36} style={{ opacity: 0.4, marginBottom: 10 }} />
-                <div style={{ fontSize: 15, fontWeight: 700, color: "var(--text-primary)", marginBottom: 6 }}>
-                  Ready for Turbo Downloads
+              <div style={{ margin: "auto", textAlign: "center", color: "var(--text-secondary)", padding: 36 }}>
+                <div className="hero-orb">
+                  <Zap size={28} color="#38bdf8" />
                 </div>
-                <div style={{ fontSize: 12.5, marginBottom: 14 }}>
-                  Click "+ New Download" or send links directly from your Chrome/Edge extension.
+                <div style={{ fontSize: 16, fontWeight: 800, color: "var(--text-primary)", marginBottom: 6 }}>
+                  Weightless Turbo Transfers
+                </div>
+                <div style={{ fontSize: 12.5, marginBottom: 14, maxWidth: 380, marginInline: "auto" }}>
+                  Drop a link or batch <code>.txt</code> anywhere, copy a URL for clipboard capture, or use your browser extension.
                 </div>
                 <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
                   + Add URL or Batch Links
                 </button>
               </div>
             ) : (
-              filteredTasks.map((task) => {
+              filteredTasks.map((task, idx) => {
                 const isDone = task.status === "Completed";
                 const isErr = task.status === "Error";
                 const isPaused = task.status === "Paused";
@@ -798,6 +944,7 @@ export default function App() {
                   <div
                     key={task.task_id}
                     className={`dl-card ${selectedId === task.task_id ? "selected" : ""}`}
+                    style={{ ["--i" as string]: Math.min(idx, 12) }}
                     onClick={() => setSelectedId(task.task_id)}
                   >
                     <div className="dl-top">
@@ -815,7 +962,9 @@ export default function App() {
 
                       <div className="dl-meta">
                         {task.status === "Downloading" && (
-                          task.progress_pct === 0 && task.downloaded_bytes === 0 && task.file_size === 0 ? (
+                          task.error_message && (task.error_message.startsWith("Retrying") || task.error_message.startsWith("Installing")) ? (
+                            <span style={{ color: "#f59e0b", fontWeight: 600 }}>{task.error_message}</span>
+                          ) : task.progress_pct === 0 && task.downloaded_bytes === 0 && task.file_size === 0 ? (
                             <span style={{ color: "var(--accent)", fontWeight: 600 }}>Connecting...</span>
                           ) : (
                             <>
@@ -828,6 +977,9 @@ export default function App() {
                               <span>ETA {formatEta(task.eta_seconds)}</span>
                             </>
                           )
+                        )}
+                        {task.status === "Queued" && (
+                          <span style={{ color: "var(--accent)", fontWeight: 600 }}>⏳ Queued</span>
                         )}
                         {isDone && (
                           <>
@@ -1374,7 +1526,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.2 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.4 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>

@@ -2161,14 +2161,23 @@ impl DownloadManager {
 
         let zip_path = std::env::temp_dir().join("falcondm_ffmpeg.zip");
         let client = self.build_http_client(false).await;
-        let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-        let ok = match client.get(url).timeout(Duration::from_secs(180)).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(bytes) => fs::write(&zip_path, &bytes).is_ok(),
-                Err(_) => false,
-            },
-            _ => false,
-        };
+        let urls = [
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        ];
+        let mut ok = false;
+        for url in urls {
+            if let Ok(resp) = client.get(url).timeout(Duration::from_secs(180)).send().await {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if fs::write(&zip_path, &bytes).is_ok() {
+                            ok = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if !ok {
             return None;
         }
