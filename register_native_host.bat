@@ -29,13 +29,14 @@ if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%" >nul 2>&1
 set "CHROME_MANIFEST=%TARGET_DIR%\com.falcondm.downloader.json"
 set "FIREFOX_MANIFEST=%TARGET_DIR%\com.falcondm.downloader_firefox.json"
 
-:: Write absolute-path manifests using PowerShell (100%% native on every Windows PC)
+:: Write BOM-free UTF-8 absolute-path manifests using PowerShell (100%% native on every Windows PC)
 powershell -NoProfile -Command ^
+  "$enc = [System.Text.UTF8Encoding]::new($false);" ^
   "$bin = '%HOST_BIN%'.Replace('\', '\\');" ^
-  "$c = @{ name = 'com.falcondm.downloader'; description = 'FalconDM Native Messaging Host'; path = $bin; type = 'stdio'; allowed_origins = @('chrome-extension://kbekmfgcpjeiiiehpffkapbpncbpfjcj/') };" ^
-  "$c | ConvertTo-Json -Depth 4 | Set-Content -Path '%CHROME_MANIFEST%' -Encoding UTF8;" ^
-  "$f = @{ name = 'com.falcondm.downloader'; description = 'FalconDM Native Messaging Host for Firefox'; path = $bin; type = 'stdio'; allowed_extensions = @('falcondm-turbo@falcondm.local') };" ^
-  "$f | ConvertTo-Json -Depth 4 | Set-Content -Path '%FIREFOX_MANIFEST%' -Encoding UTF8;"
+  "$c = @{ name = 'com.falcondm.downloader'; description = 'FalconDM Native Messaging Host'; path = $bin; type = 'stdio'; allowed_origins = @('chrome-extension://kbekmfgcpjeiiiehpffkapbpncbpfjcj/') } | ConvertTo-Json -Depth 4;" ^
+  "[System.IO.File]::WriteAllText('%CHROME_MANIFEST%', $c, $enc);" ^
+  "$f = @{ name = 'com.falcondm.downloader'; description = 'FalconDM Native Messaging Host for Firefox'; path = $bin; type = 'stdio'; allowed_extensions = @('falcondm-turbo@falcondm.local') } | ConvertTo-Json -Depth 4;" ^
+  "[System.IO.File]::WriteAllText('%FIREFOX_MANIFEST%', $f, $enc);"
 
 echo [1/5] Registering Google Chrome Native Host...
 reg add "HKCU\Software\Google\Chrome\NativeMessagingHosts\com.falcondm.downloader" /ve /t REG_SZ /d "%CHROME_MANIFEST%" /f >nul 2>&1

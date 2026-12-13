@@ -35,6 +35,7 @@ Name: "browserintegration"; Description: "Register browser integration (Chrome, 
 
 [Files]
 Source: "src-tauri\target\release\falcondm.exe"; DestDir: "{app}"; DestName: "FalconDM.exe"; Flags: ignoreversion
+Source: "src-tauri\target\release\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "bin\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "install_extension.bat"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,6 +60,7 @@ Root: HKCU; Subkey: "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\c
 Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.falcondm.downloader"; ValueType: string; ValueData: "{userappdata}\FalconDM\native_messaging\com.falcondm.downloader_firefox.json"; Tasks: browserintegration; Flags: uninsdeletekey
 
 [Run]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""$k='Microsoft\EdgeUpdate\Clients\{{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}}'; if (-not (Test-Path ""HKLM:\SOFTWARE\WOW6432Node\$k"") -and -not (Test-Path ""HKLM:\SOFTWARE\$k"") -and -not (Test-Path ""HKCU:\SOFTWARE\$k"")) {{ $p=Join-Path $env:TEMP 'MicrosoftEdgeWebview2Setup.exe'; Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $p -UseBasicParsing; Start-Process $p -ArgumentList '/silent','/install' -Wait; Remove-Item $p -Force -ErrorAction SilentlyContinue }}"""; Flags: runhidden
 Filename: "{app}\register_native_host.bat"; Flags: runhidden; Tasks: browserintegration
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\install_extension.bat"; Description: "Open Browser Extension Setup (Chrome, Edge, Brave, Opera, Firefox)"; Flags: postinstall skipifsilent unchecked

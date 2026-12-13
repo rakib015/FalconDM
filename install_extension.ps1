@@ -48,14 +48,15 @@ $ChromeManifest = Join-Path $TargetDir "com.falcondm.downloader.json"
 $FirefoxManifest = Join-Path $TargetDir "com.falcondm.downloader_firefox.json"
 
 try {
+    $enc = [System.Text.UTF8Encoding]::new($false)
     $c = @{
         name = "com.falcondm.downloader"
         description = "FalconDM Native Messaging Host"
         path = $HostBin
         type = "stdio"
         allowed_origins = @("chrome-extension://kbekmfgcpjeiiiehpffkapbpncbpfjcj/")
-    }
-    $c | ConvertTo-Json -Depth 5 | Set-Content $ChromeManifest -Encoding UTF8
+    } | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText($ChromeManifest, $c, $enc)
 
     $f = @{
         name = "com.falcondm.downloader"
@@ -63,8 +64,8 @@ try {
         path = $HostBin
         type = "stdio"
         allowed_extensions = @("falcondm-turbo@falcondm.local")
-    }
-    $f | ConvertTo-Json -Depth 5 | Set-Content $FirefoxManifest -Encoding UTF8
+    } | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText($FirefoxManifest, $f, $enc)
 } catch {}
 
 # Registry entries (HKCU - No Administrator privileges needed)

@@ -2217,3 +2217,56 @@ impl DownloadManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_folder_component() {
+        assert_eq!(
+            DownloadManager::sanitize_folder_component("  My: Cool/Video <2026>?  "),
+            "My_ Cool_Video _2026"
+        );
+        assert_eq!(DownloadManager::sanitize_folder_component("New Tab"), "");
+        assert_eq!(DownloadManager::sanitize_folder_component("Untitled"), "");
+        assert_eq!(DownloadManager::sanitize_folder_component("a"), "");
+    }
+
+    #[test]
+    fn test_extract_filename_from_url() {
+        assert_eq!(
+            DownloadManager::extract_filename_from_url("https://example.com/files/app-v3.0.4.zip?token=123"),
+            "app-v3.0.4.zip"
+        );
+        // Long opaque CDN token without valid file extension should fall back to download.bin
+        let long_token = format!("https://cdn.example.com/{}", "a".repeat(180));
+        assert_eq!(DownloadManager::extract_filename_from_url(&long_token), "download.bin");
+    }
+
+    #[test]
+    fn test_parse_content_disposition() {
+        assert_eq!(
+            DownloadManager::parse_content_disposition("attachment; filename=\"Ubuntu%20ISO.iso\""),
+            Some("Ubuntu ISO.iso".to_string())
+        );
+        assert_eq!(
+            DownloadManager::parse_content_disposition("attachment; filename*=UTF-8''Kaho%20Na%20Kaho.mp3"),
+            Some("Kaho Na Kaho.mp3".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_hhmm() {
+        assert_eq!(DownloadManager::parse_hhmm("01:30"), Some(90));
+        assert_eq!(DownloadManager::parse_hhmm("23:59"), Some(23 * 60 + 59));
+        assert_eq!(DownloadManager::parse_hhmm("25:00"), None);
+    }
+
+    #[test]
+    fn test_available_disk_space() {
+        let space = DownloadManager::available_disk_space(Path::new("."));
+        assert!(space.is_some());
+        assert!(space.unwrap() > 0);
+    }
+}

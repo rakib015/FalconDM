@@ -254,8 +254,53 @@ fn apply_fluent_vibrancy(win: &tauri::WebviewWindow, dark: bool) {
     let _ = (win, dark);
 }
 
+fn handle_native_messaging_if_invoked() -> bool {
+    let is_native = std::env::args().any(|a| {
+        a.starts_with("chrome-extension://") || a.ends_with("com.falcondm.downloader_firefox.json")
+    });
+    if !is_native {
+        return false;
+    }
+
+    use std::io::{Read, Write};
+    let mut len_buf = [0u8; 4];
+    if std::io::stdin().read_exact(&mut len_buf).is_ok() {
+        let len = u32::from_le_bytes(len_buf) as usize;
+        if len > 0 && len < 1_048_576 {
+            let mut msg_buf = vec![0u8; len];
+            let _ = std::io::stdin().read_exact(&mut msg_buf);
+        }
+    }
+
+    if std::net::TcpStream::connect("127.0.0.1:9666").is_err() {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--tray");
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const DETACHED_PROCESS: u32 = 0x00000008;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+            }
+            let _ = cmd.spawn();
+        }
+    }
+
+    let reply = br#"{"status":"ok","launched":true}"#;
+    let out_len = (reply.len() as u32).to_le_bytes();
+    let mut out = std::io::stdout();
+    let _ = out.write_all(&out_len);
+    let _ = out.write_all(reply);
+    let _ = out.flush();
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if handle_native_messaging_if_invoked() {
+        return;
+    }
     let mgr = DownloadManager::new();
     let mgr_setup = mgr.clone();
 
