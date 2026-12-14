@@ -7,11 +7,47 @@ pub mod updater;
 use engine::DownloadManager;
 use models::{AppSettings, DownloadTask, MediaProbeResult, UpdateInfo};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State, WindowEvent,
 };
+
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn open_main_window(handle: &AppHandle) {
+    if let Some(win) = handle.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+        let _ = win.set_always_on_top(false);
+        return;
+    }
+    let is_dark = handle
+        .try_state::<DownloadManager>()
+        .and_then(|mgr| mgr.settings.try_read().ok().map(|s| s.theme_mode != "light"))
+        .unwrap_or(true);
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        handle,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("FalconDM v3.0.5")
+    .inner_size(1180.0, 740.0)
+    .min_inner_size(960.0, 620.0)
+    .decorations(false)
+    .transparent(true)
+    .center()
+    .build()
+    {
+        apply_fluent_vibrancy(&win, is_dark);
+        let _ = win.set_always_on_top(true);
+        let _ = win.set_focus();
+        let _ = win.set_always_on_top(false);
+    }
+}
 
 #[tauri::command]
 async fn get_tasks(mgr: State<'_, DownloadManager>) -> Result<Vec<DownloadTask>, String> {
@@ -207,6 +243,7 @@ async fn install_update(
     installer_name: String,
 ) -> Result<(), String> {
     updater::download_and_install(installer_url, installer_name).await?;
+    ALLOW_EXIT.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
 }
@@ -228,15 +265,16 @@ fn window_maximize(win: tauri::WebviewWindow) {
 #[tauri::command]
 fn window_close(app: AppHandle, win: tauri::WebviewWindow, mgr: State<'_, DownloadManager>) {
     if win.label() == "popup" {
-        let _ = win.hide();
+        let _ = win.close();
         return;
     }
     let minimize = tauri::async_runtime::block_on(async {
         mgr.settings.read().await.minimize_to_tray
     });
     if minimize {
-        let _ = win.hide();
+        let _ = win.close();
     } else {
+        ALLOW_EXIT.store(true, Ordering::SeqCst);
         app.exit(0);
     }
 }
@@ -318,14 +356,9 @@ pub fn run() {
                 mgr_bg.start_background_services().await;
             });
 
-            if let Some(win) = app.get_webview_window("main") {
-                let is_dark = tauri::async_runtime::block_on(async {
-                    mgr_setup.settings.read().await.theme_mode != "light"
-                });
-                apply_fluent_vibrancy(&win, is_dark);
-                if std::env::args().any(|a| a == "--tray" || a == "--minimized") {
-                    let _ = win.hide();
-                }
+            let start_in_tray = std::env::args().any(|a| a == "--tray" || a == "--minimized");
+            if !start_in_tray {
+                open_main_window(app.handle());
             }
 
             // System Tray
@@ -339,14 +372,9 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.0.4 — Spatial Glass")
+                .tooltip("FalconDM v3.0.5 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
+                    "open" => open_main_window(app),
                     "resume_all" => {
                         let m = mgr_menu.clone();
                         tauri::async_runtime::spawn(async move { m.resume_all().await; });
@@ -355,7 +383,10 @@ pub fn run() {
                         let m = mgr_menu.clone();
                         tauri::async_runtime::spawn(async move { m.pause_all().await; });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        ALLOW_EXIT.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -370,11 +401,7 @@ pub fn run() {
                         }
                     );
                     if should_open {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        open_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -382,19 +409,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "popup" {
-                    let _ = window.hide();
-                    api.prevent_close();
-                    return;
-                }
-                let mgr = window.state::<DownloadManager>();
-                let minimize = tauri::async_runtime::block_on(async {
-                    mgr.settings.read().await.minimize_to_tray
-                });
-                if minimize {
-                    let _ = window.hide();
-                    api.prevent_close();
+            if let WindowEvent::CloseRequested { .. } = event {
+                if window.label() == "main" {
+                    let mgr = window.state::<DownloadManager>();
+                    let minimize = tauri::async_runtime::block_on(async {
+                        mgr.settings.read().await.minimize_to_tray
+                    });
+                    if !minimize {
+                        ALLOW_EXIT.store(true, Ordering::SeqCst);
+                    }
                 }
             }
         })
@@ -425,6 +448,13 @@ pub fn run() {
             window_maximize,
             window_close,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FalconDM v3.0.4");
+        .build(tauri::generate_context!())
+        .expect("error while building FalconDM v3.0.5")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

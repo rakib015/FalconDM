@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -86,13 +86,50 @@ export default function App() {
   const [draftUrl, setDraftUrl] = useState("");
   const [quickUrl, setQuickUrl] = useState("");
   const [speedHistory, setSpeedHistory] = useState<number[]>(() => Array(24).fill(0));
+  const [confirmDeleteFile, setConfirmDeleteFile] = useState(false);
+  const [copiedCurl, setCopiedCurl] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setExpectedHash("");
     setConvertStatus("");
     setEditingUrl(false);
     setDraftUrl("");
+    setConfirmDeleteFile(false);
+    setCopiedCurl(false);
   }, [selectedId]);
+
+  useEffect(() => {
+    if (isPopupMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (e.key === "Escape") {
+        setShowAdd(false);
+        setShowMedia(false);
+        setShowSettings(false);
+        setUpdateInfo(null);
+        setEditingUrl(false);
+        setConfirmDeleteFile(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setShowAdd(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (!inField && e.key === "Delete" && selectedId) {
+        invoke("remove_task", { taskId: selectedId, deleteFile: false }).catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isPopupMode, selectedId]);
 
   const [confirmPrompt, setConfirmPrompt] = useState<{
     url: string;
@@ -166,7 +203,10 @@ export default function App() {
           : isMedia
             ? "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
             : "";
-      const initialName = (p.filename && p.filename.trim()) || guessFilenameFromUrl(p.url);
+      const guessed = guessFilenameFromUrl(p.url);
+      const rawFn = (p.filename || "").trim();
+      const hasExt = /\.[a-z0-9]{2,8}$/i.test(rawFn);
+      const initialName = rawFn && (hasExt || !guessed) ? rawFn : guessed || rawFn;
       const initialSaveDir =
         (p.suggested_dir && p.suggested_dir.trim()) || settings?.default_download_dir || "";
 
@@ -232,9 +272,18 @@ export default function App() {
         .catch(() => {});
     };
 
+    const syncTasks = () => {
+      invoke<DownloadTask[]>("get_tasks").then(setTasks).catch(() => {});
+    };
+    const handleVisibilityOrFocus = () => {
+      if (document.hidden) return;
+      flushPendingPrompts();
+      syncTasks();
+    };
+
     flushPendingPrompts();
-    window.addEventListener("focus", flushPendingPrompts);
-    document.addEventListener("visibilitychange", flushPendingPrompts);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
     const unlisten = listen<DownloadTask[]>("tasks-updated", (ev) => {
       setTasks(ev.payload);
@@ -246,26 +295,24 @@ export default function App() {
         openIncomingPrompt(ev.payload);
       }
     );
-    const pollTimer = window.setInterval(() => {
-      invoke<DownloadTask[]>("get_tasks")
-        .then((list) => {
-          setTasks((prev) => {
-            const hasActive = list.some((t) => t.status === "Downloading" || t.status === "Queued");
-            const prevActive = prev.some((t) => t.status === "Downloading" || t.status === "Queued");
-            return hasActive || prevActive || list.length !== prev.length ? list : prev;
-          });
-        })
-        .catch(() => {});
-    }, 300);
 
     return () => {
-      window.clearInterval(pollTimer);
-      window.removeEventListener("focus", flushPendingPrompts);
-      document.removeEventListener("visibilitychange", flushPendingPrompts);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       unlisten.then((fn) => fn());
       unlistenIncoming.then((fn) => fn());
     };
   }, []);
+
+  const hasActiveTasks = tasks.some((t) => t.status === "Downloading" || t.status === "Queued");
+  useEffect(() => {
+    if (!hasActiveTasks) return;
+    const pollTimer = window.setInterval(() => {
+      if (document.hidden) return;
+      invoke<DownloadTask[]>("get_tasks").then(setTasks).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(pollTimer);
+  }, [hasActiveTasks]);
 
   const toggleTheme = async () => {
     const next = !lightMode;
@@ -660,7 +707,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0.4 Spatial Glass</span>
+          <span className="ver-pill">v3.0.5 Spatial Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -739,6 +786,30 @@ export default function App() {
               Clear
             </button>
           </div>
+          {counts.Error > 0 && (
+            <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+              <button
+                className="btn"
+                style={{ flex: 1, padding: "5px 4px", fontSize: 10.5, justifyContent: "center", color: "#f59e0b" }}
+                onClick={() => {
+                  tasks.filter((t) => t.status === "Error").forEach((t) => {
+                    invoke("resume_task", { taskId: t.task_id }).catch(() => {});
+                  });
+                }}
+                title="Retry all failed downloads"
+              >
+                <RefreshCw size={11} /> Retry Failed
+              </button>
+              <button
+                className="btn"
+                style={{ flex: 1, padding: "5px 4px", fontSize: 10.5, justifyContent: "center", color: "#ef4444" }}
+                onClick={() => invoke("clear_failed")}
+                title="Clear all failed items"
+              >
+                Clear Failed
+              </button>
+            </div>
+          )}
 
           <div className="sidebar-speed-card">
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, fontWeight: 700, color: "#10b981" }}>
@@ -807,7 +878,8 @@ export default function App() {
             <div className="search-box">
               <Search size={13} color="var(--text-secondary)" />
               <input
-                placeholder="Search downloads or URL..."
+                ref={searchInputRef}
+                placeholder="Search downloads or URL (Ctrl+F)..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -1070,6 +1142,43 @@ export default function App() {
               <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => invoke("open_folder", { path: selectedTask.save_path })}>
                 <FolderOpen size={12} /> Folder
               </button>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="btn"
+                style={{ flex: 1, justifyContent: "center" }}
+                onClick={() => {
+                  const safeUrl = selectedTask.url.replace(/"/g, '\\"');
+                  const safeFile = selectedTask.filename.replace(/"/g, '\\"');
+                  navigator.clipboard.writeText(`curl -L "${safeUrl}" -o "${safeFile}"`);
+                  setCopiedCurl(true);
+                  window.setTimeout(() => setCopiedCurl(false), 1800);
+                }}
+              >
+                <Copy size={12} /> {copiedCurl ? "✓ Copied" : "Copy cURL"}
+              </button>
+              {confirmDeleteFile ? (
+                <button
+                  className="btn"
+                  style={{ flex: 1, justifyContent: "center", color: "#fff", background: "#ef4444", borderColor: "#ef4444" }}
+                  onClick={() => {
+                    const tid = selectedTask.task_id;
+                    setConfirmDeleteFile(false);
+                    setSelectedId(null);
+                    invoke("remove_task", { taskId: tid, deleteFile: true }).catch(() => {});
+                  }}
+                >
+                  <Trash2 size={12} /> Confirm?
+                </button>
+              ) : (
+                <button
+                  className="btn"
+                  style={{ flex: 1, justifyContent: "center", color: "#ef4444" }}
+                  onClick={() => setConfirmDeleteFile(true)}
+                >
+                  <Trash2 size={12} /> Delete + File
+                </button>
+              )}
             </div>
             {editingUrl ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1526,7 +1635,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.4 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.5 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>

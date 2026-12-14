@@ -106,6 +106,9 @@ impl DownloadManager {
 
     pub async fn emit_tasks(&self) {
         if let Some(handle) = self.app_handle.read().await.as_ref() {
+            if handle.webview_windows().is_empty() {
+                return;
+            }
             let list = self.list_tasks().await;
             let _ = handle.emit("tasks-updated", list);
         }
@@ -113,13 +116,7 @@ impl DownloadManager {
 
     pub async fn show_main_window(&self) {
         if let Some(handle) = self.app_handle.read().await.as_ref() {
-            if let Some(win) = handle.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.show();
-                let _ = win.set_always_on_top(true);
-                let _ = win.set_focus();
-                let _ = win.set_always_on_top(false);
-            }
+            crate::open_main_window(handle);
         }
     }
 
@@ -899,6 +896,20 @@ impl DownloadManager {
             let retry_reason: String;
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
+                    if !use_range {
+                        if let Some(cl) = resp.content_length() {
+                            if cl > 0 {
+                                if let Some(t) = tasks.write().await.get_mut(&task_id) {
+                                    if t.file_size == 0 {
+                                        t.file_size = cl;
+                                        if let Some(s) = t.segments.get_mut(seg.index) {
+                                            s.end = cl.saturating_sub(1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if use_range && resp.status().as_u16() == 200 {
                         if seg.index > 0 {
                             if let Some(t) = tasks.write().await.get_mut(&task_id) {
@@ -959,7 +970,8 @@ impl DownloadManager {
                                             } else {
                                                 let used = rate_window_bytes.fetch_add(written as u64, Ordering::Relaxed) + written as u64;
                                                 if used > budget && !stop_flag.load(Ordering::SeqCst) {
-                                                    tokio::time::sleep(Duration::from_millis(30)).await;
+                                                    let rem_ms = 250u64.saturating_sub(now_ms.saturating_sub(win_start)).clamp(15, 250);
+                                                    tokio::time::sleep(Duration::from_millis(rem_ms)).await;
                                                 }
                                             }
                                         }

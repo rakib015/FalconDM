@@ -116,7 +116,26 @@ function handleDownloadIntercept(downloadItem) {
       });
     } catch (e) {}
 
-    sendToFalcon(url, null, downloadItem.filename || "", "", downloadItem.fileSize || 0);
+    const rawName = (downloadItem.filename || "").split(/[\\/]/).pop() || "";
+    if (browserAPI.tabs && browserAPI.tabs.query) {
+      browserAPI.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+        if (browserAPI.runtime.lastError) {
+          sendToFalcon(url, null, rawName, "", downloadItem.fileSize || 0);
+          return;
+        }
+        const activeTab = tabs && tabs[0];
+        sendToFalcon(
+          url,
+          activeTab ? activeTab.id : null,
+          rawName,
+          "",
+          downloadItem.fileSize || 0,
+          activeTab && activeTab.title ? activeTab.title : ""
+        );
+      });
+    } else {
+      sendToFalcon(url, null, rawName, "", downloadItem.fileSize || 0);
+    }
     return true;
   }
   return false;
