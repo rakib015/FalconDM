@@ -1,4 +1,4 @@
-// FalconDM Browser Integration - Content Script (IDM-Style Media Grabber v3.0.5)
+// FalconDM Browser Integration - Content Script (IDM-Style Media Grabber v3.0.6)
 // Compatible with: Google Chrome, Microsoft Edge, Mozilla Firefox, Brave, Opera, Vivaldi, Arc
 const browserAPI = (typeof browser !== "undefined" && browser.runtime) ? browser : chrome;
 

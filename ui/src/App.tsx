@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Layers,
   Zap,
+  Wrench,
 } from "lucide-react";
 import type { AppSettings, DownloadTask, MediaProbeResult, UpdateInfo } from "./types";
 
@@ -56,6 +57,22 @@ function extBadge(name: string): string {
   return ext.slice(0, 4);
 }
 
+function isPageTitleSimilarToFilename(pageTitle: string, filename: string): boolean {
+  const stem = filename.trim().replace(/\.[a-z0-9]{1,8}$/i, "");
+  const normTitle = pageTitle.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const normFile = stem.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  if (!normTitle || !normFile) return false;
+  if (normTitle.includes(normFile) || normFile.includes(normTitle)) return true;
+  if (normTitle.length >= 24 && normFile.length >= 24) {
+    return normTitle.slice(0, 24) === normFile.slice(0, 24);
+  }
+  return false;
+}
+
+function isMediaEngineError(msg?: string): boolean {
+  return /media engine|yt-dlp|ffmpeg|antivirus/i.test(msg || "");
+}
+
 export default function App() {
   const isPopupMode = useMemo(
     () => new URLSearchParams(window.location.search).get("mode") === "popup",
@@ -88,6 +105,8 @@ export default function App() {
   const [speedHistory, setSpeedHistory] = useState<number[]>(() => Array(24).fill(0));
   const [confirmDeleteFile, setConfirmDeleteFile] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const [repairingEngine, setRepairingEngine] = useState(false);
+  const [repairStatus, setRepairStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -240,19 +259,28 @@ export default function App() {
       if (isMedia) {
         invoke<MediaProbeResult>("probe_media", { url: p.url })
           .then((res) => {
-            setConfirmPrompt((prev) =>
-              prev && prev.url === p.url
-                ? {
-                    ...prev,
-                    probing: false,
-                    probe: res,
-                    filename:
-                      res.title && res.title !== "Video / Media Stream"
-                        ? `${res.title}.mp4`
-                        : prev.filename,
-                  }
-                : prev
-            );
+            setConfirmPrompt((prev) => {
+              if (!prev || prev.url !== p.url) return prev;
+              const nextFilename =
+                res.title && res.title !== "Video / Media Stream"
+                  ? `${res.title}.mp4`
+                  : prev.filename;
+              let nextSaveDir = prev.saveDir;
+              let nextPageTitle = prev.pageTitle;
+              if (nextPageTitle && isPageTitleSimilarToFilename(nextPageTitle, nextFilename)) {
+                const stripped = prev.saveDir.replace(/[\\/][^\\/]+[\\/]?$/, "");
+                if (stripped) nextSaveDir = stripped;
+                nextPageTitle = undefined;
+              }
+              return {
+                ...prev,
+                probing: false,
+                probe: res,
+                filename: nextFilename,
+                saveDir: nextSaveDir,
+                pageTitle: nextPageTitle,
+              };
+            });
           })
           .catch(() => {
             setConfirmPrompt((prev) =>
@@ -429,6 +457,23 @@ export default function App() {
   const handleManualUpdateCheck = async () => {
     const u = await invoke<UpdateInfo>("check_updates");
     setUpdateInfo(u);
+  };
+
+  const handleRepairMediaEngine = async (taskId?: string | null) => {
+    if (repairingEngine) return;
+    setRepairingEngine(true);
+    setRepairStatus(null);
+    try {
+      const msg = await invoke<string>("repair_media_engine", { taskId: taskId || null });
+      setRepairStatus({ ok: true, text: msg });
+      if (taskId) {
+        await invoke("resume_task", { taskId }).catch(() => {});
+      }
+    } catch (e) {
+      setRepairStatus({ ok: false, text: String(e) });
+    } finally {
+      setRepairingEngine(false);
+    }
   };
 
   if (isPopupMode) {
@@ -653,9 +698,20 @@ export default function App() {
                       Pause
                     </button>
                   ) : (
-                    <button className="btn btn-primary" onClick={() => invoke("resume_task", { taskId: pt.task_id })}>
-                      {pt.status === "Error" ? "Retry" : "Resume"}
-                    </button>
+                    <>
+                      <button className="btn btn-primary" onClick={() => invoke("resume_task", { taskId: pt.task_id })}>
+                        {pt.status === "Error" ? "Retry" : "Resume"}
+                      </button>
+                      {pt.status === "Error" && isMediaEngineError(pt.error_message) && (
+                        <button
+                          className="btn"
+                          disabled={repairingEngine}
+                          onClick={() => handleRepairMediaEngine(pt.task_id)}
+                        >
+                          <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair"}
+                        </button>
+                      )}
+                    </>
                   )}
                   <button className="btn" onClick={() => invoke("open_folder", { path: pt.save_path })}>
                     Open Folder
@@ -707,7 +763,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0.5 Spatial Glass</span>
+          <span className="ver-pill">v3.0.6 Spatial Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -1133,7 +1189,34 @@ export default function App() {
               <div style={{ fontSize: 11, color: "var(--accent)", wordBreak: "break-all", maxHeight: 72, overflowY: "auto", background: "var(--pill-bg)", padding: "6px 8px", borderRadius: 8, userSelect: "text" }}>
                 {selectedTask.url}
               </div>
+              {selectedTask.status === "Error" && selectedTask.error_message && (
+                <div style={{ fontSize: 11, color: "#f87171", wordBreak: "break-word" }}>
+                  {selectedTask.error_message}
+                </div>
+              )}
             </div>
+
+            {selectedTask.status === "Error" && (
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn btn-primary"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  onClick={() => invoke("resume_task", { taskId: selectedTask.task_id }).catch(() => {})}
+                >
+                  <RefreshCw size={12} /> Retry
+                </button>
+                {isMediaEngineError(selectedTask.error_message) && (
+                  <button
+                    className="btn"
+                    style={{ flex: 1, justifyContent: "center" }}
+                    disabled={repairingEngine}
+                    onClick={() => handleRepairMediaEngine(selectedTask.task_id)}
+                  >
+                    <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair"}
+                  </button>
+                )}
+              </div>
+            )}
 
             <div style={{ display: "flex", gap: 6 }}>
               <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => navigator.clipboard.writeText(selectedTask.url)}>
@@ -1541,9 +1624,20 @@ export default function App() {
                         Pause
                       </button>
                     ) : (
-                      <button className="btn btn-primary" onClick={() => invoke("resume_task", { taskId: pt.task_id })}>
-                        {isErr ? "Retry" : "Resume"}
-                      </button>
+                      <>
+                        <button className="btn btn-primary" onClick={() => invoke("resume_task", { taskId: pt.task_id })}>
+                          {isErr ? "Retry" : "Resume"}
+                        </button>
+                        {isErr && isMediaEngineError(pt.error_message) && (
+                          <button
+                            className="btn"
+                            disabled={repairingEngine}
+                            onClick={() => handleRepairMediaEngine(pt.task_id)}
+                          >
+                            <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair"}
+                          </button>
+                        )}
+                      </>
                     )}
                     <button className="btn" onClick={() => invoke("open_folder", { path: pt.save_path })}>
                       Open Folder
@@ -1635,7 +1729,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.5 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.6 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>
@@ -1793,6 +1887,24 @@ export default function App() {
                   </button>
                 ))}
               </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 12 }}>Media Engine (<code>yt-dlp</code> &amp; <code>FFmpeg</code>):</span>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={repairingEngine}
+                  onClick={() => handleRepairMediaEngine(null)}
+                >
+                  <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair media engine"}
+                </button>
+              </div>
+              {repairStatus && (
+                <div style={{ fontSize: 11, color: repairStatus.ok ? "#10b981" : "#f87171" }}>
+                  {repairStatus.text}
+                </div>
+              )}
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="btn" onClick={() => setShowSettings(false)}>Cancel</button>

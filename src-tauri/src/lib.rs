@@ -34,7 +34,7 @@ pub(crate) fn open_main_window(handle: &AppHandle) {
         "main",
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title("FalconDM v3.0.5")
+    .title("FalconDM v3.0.6")
     .inner_size(1180.0, 740.0)
     .min_inner_size(960.0, 620.0)
     .decorations(false)
@@ -148,6 +148,14 @@ async fn probe_media(
     url: String,
 ) -> Result<MediaProbeResult, String> {
     Ok(mgr.probe_media(&url).await)
+}
+
+#[tauri::command]
+async fn repair_media_engine(
+    mgr: State<'_, DownloadManager>,
+    task_id: Option<String>,
+) -> Result<String, String> {
+    mgr.repair_media_engine(task_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -372,7 +380,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.0.5 — Spatial Glass")
+                .tooltip("FalconDM v3.0.6 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => open_main_window(app),
                     "resume_all" => {
@@ -436,6 +444,7 @@ pub fn run() {
             clear_completed,
             compute_hashes,
             probe_media,
+            repair_media_engine,
             extract_batch_urls,
             open_file,
             open_folder,
@@ -449,7 +458,7 @@ pub fn run() {
             window_close,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building FalconDM v3.0.5")
+        .expect("error while building FalconDM v3.0.6")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) {

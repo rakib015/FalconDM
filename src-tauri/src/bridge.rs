@@ -64,7 +64,9 @@ async fn download_post_handler(
         return Json(json!({ "success": true, "prompted": true }));
     }
 
-    let auto_dir = mgr.suggested_dir_for_page(payload.page_title.as_deref()).await;
+    let auto_dir = mgr
+        .suggested_dir_for_page(payload.page_title.as_deref(), payload.filename.as_deref())
+        .await;
     match mgr
         .add_download(payload.url, payload.filename, auto_dir, None, payload.format_id, Some(payload.headers))
         .await

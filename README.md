@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/logo.png" alt="FalconDM Logo" width="148"/>
-  <h1>FalconDM v3.0.5 — Spatial Glass</h1>
+  <h1>FalconDM v3.0.6 — Spatial Glass</h1>
   <p><strong>Free, Open-Source Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
   <p>
     Built with native <strong>Rust (<code>tokio</code> + <code>reqwest</code>)</strong> and <strong>Tauri v2</strong> — combining a zero-copy 32-stream HTTP engine, an Antigravity Spatial Glass UI, Aria2 JSON-RPC (<code>:6800</code>), 1,000+ site media extraction, and zero-setup Windows portability.
@@ -41,7 +41,7 @@
 ---
 
 <div align="center">
-  <img src="assets/ui_preview.png" alt="FalconDM v3.0.5 Spatial Glass Dashboard" width="92%"/>
+  <img src="assets/ui_preview.png" alt="FalconDM v3.0.6 Spatial Glass Dashboard" width="92%"/>
 </div>
 
 ---
@@ -50,18 +50,18 @@
 
 | Package | Supported Platforms | Download |
 |---|---|---|
-| **Windows Setup Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.0.5.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Chromium Browser Extension** | Chrome, Brave, Edge, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.0.5.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.5.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Windows Setup Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.0.6.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Chromium Browser Extension** | Chrome, Brave, Edge, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.0.6.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.0.6.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
 | **Build from Source** | Windows 10 / 11 (Rust + Node.js / pnpm) | `git clone https://github.com/rakib015/FalconDM.git` |
 
-> **Works Out-of-the-Box on Any Windows 10 / 11 PC:** `FalconDM-Setup-v3.0.5.exe` bundles `WebView2Loader.dll` and standalone `yt-dlp.exe`, silently installs Microsoft Edge WebView2 Runtime if missing on older Windows 10 systems, and uses a **Zero-WebView2-in-Tray** architecture (~5–15 MB idle RAM) so it runs smoothly even on low-RAM machines.
+> **Works Out-of-the-Box on Any Windows 10 / 11 PC:** `FalconDM-Setup-v3.0.6.exe` bundles `WebView2Loader.dll` and standalone `yt-dlp.exe` with automatic self-heal + one-click **Repair** if antivirus quarantines a binary, silently installs Microsoft Edge WebView2 Runtime if missing on older Windows 10 systems, and uses a **Zero-WebView2-in-Tray** architecture (~5–15 MB idle RAM) so it runs smoothly even on low-RAM machines.
 
 ---
 
 ## ⚡ Quick Start
 
-1. **Install FalconDM:** Run [`FalconDM-Setup-v3.0.5.exe`](https://github.com/rakib015/FalconDM/releases/latest) — FalconDM launches cleanly in the System Tray (~5–15 MB RAM, zero background browser overhead) and registers browser native messaging automatically.
+1. **Install FalconDM:** Run [`FalconDM-Setup-v3.0.6.exe`](https://github.com/rakib015/FalconDM/releases/latest) — FalconDM launches cleanly in the System Tray (~5–15 MB RAM, zero background browser overhead) and registers browser native messaging automatically.
 2. **Connect Your Browser (1-Time):**
    - Run **`install_extension.bat`** from the install folder (auto-detects **Brave / Chrome / Edge**, copies the extension path, and opens the extensions page).
    - Turn **Developer mode** **ON** *(keep it ON so the browser retains unpacked extensions after restarting)*, click **Load unpacked**, press **Ctrl + V**, and hit **Enter**.
@@ -71,7 +71,7 @@
 
 ## 📊 Why FalconDM
 
-| Capability | Internet Download Manager (IDM) | FalconDM v3.0.5 |
+| Capability | Internet Download Manager (IDM) | FalconDM v3.0.6 |
 |---|---|---|
 | **License & Price** | $24.95 Paid Trialware | **100% Free & Open Source** |
 | **Core Engine** | Legacy C++ (Windows-only) | **Native Rust (`tokio` + `reqwest`) + Tauri v2** |
@@ -101,7 +101,7 @@
     <td width="50%" valign="top">
       <h3>🎬 Universal Media &amp; Converter</h3>
       <ul>
-        <li><strong>1,000+ Video &amp; Audio Sites:</strong> Grab Best/1080p/720p MP4 or 320kbps MP3 via bundled <code>yt-dlp.exe</code> and self-healing <code>ffmpeg.exe</code>.</li>
+        <li><strong>1,000+ Video &amp; Audio Sites:</strong> Grab Best/1080p/720p MP4 or 320kbps MP3 via self-healing <code>yt-dlp.exe</code> + <code>ffmpeg.exe</code> and one-click <strong>Repair</strong>.</li>
         <li><strong>Built-in FFmpeg Converter:</strong> Transcode completed media files directly to <code>MP4</code>, <code>MKV</code>, <code>MP3</code>, <code>WAV</code>, or <code>GIF</code> from the Inspector.</li>
         <li><strong>Shadow DOM Browser Grabber:</strong> Floating quality-picker overlay on web video players with automatic cookie &amp; header handoff.</li>
         <li><strong>Tokenized CDN Filename Fix:</strong> Resolves clean filenames from <code>Content-Disposition</code> headers instead of raw token strings.</li>
@@ -115,7 +115,7 @@
         <li><strong>Spatial Telemetry Ribbon:</strong> Real-time SVG throughput sparkline, live queue counters, and 1-line instant URL drop bar.</li>
         <li><strong>Concurrency &amp; Speed Limiter:</strong> Limit simultaneous downloads (<code>1</code>–<code>5</code> or Unlimited) and cap global bandwidth (<code>500 KB/s</code>–<code>10 MB/s</code>).</li>
         <li><strong>Hands-Free Workflows:</strong> Clipboard URL Monitor, Daily Scheduler (<code>HH:MM</code>–<code>HH:MM</code>), Auto-Extract (<code>.zip</code>/<code>.tar</code>), and Post-Queue Shutdown/Sleep/Hibernate.</li>
-        <li><strong>Page-Title Auto-Folders:</strong> Automatically organizes individual browser downloads into clean subfolders named after the source webpage.</li>
+        <li><strong>Smart Page-Title Auto-Folders:</strong> Organizes multi-file page downloads into clean subfolders while automatically keeping single-video files flat (no duplicated folder names).</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -184,7 +184,7 @@ flowchart LR
 ### Prerequisites
 - **Rust** (`stable`, `x86_64-pc-windows-gnu` or `msvc`)
 - **Node.js 20+** & **pnpm**
-- **Inno Setup 6** *(optional, for compiling `FalconDM-Setup-v3.0.5.exe`)*
+- **Inno Setup 6** *(optional, for compiling `FalconDM-Setup-v3.0.6.exe`)*
 
 ### Build & Test
 
@@ -233,7 +233,7 @@ Chromium browsers only keep unpacked extensions across restarts when **Developer
 <details>
 <summary><strong>Does FalconDM work on a clean Windows PC without Python, yt-dlp, or FFmpeg?</strong></summary>
 
-Yes. `FalconDM-Setup-v3.0.5.exe` bundles `WebView2Loader.dll` and standalone `yt-dlp.exe`, checks/installs Microsoft Edge WebView2 Runtime if absent on older Windows 10 PCs, and automatically downloads `ffmpeg.exe` into `%LOCALAPPDATA%\FalconDM\bin\` when MP3 extraction or HD stream merging is needed.
+Yes. `FalconDM-Setup-v3.0.6.exe` bundles `WebView2Loader.dll` and standalone `yt-dlp.exe` (and automatically self-heals or repairs both `yt-dlp.exe` and `ffmpeg.exe` into `%LOCALAPPDATA%\FalconDM\bin\` if missing or blocked by antivirus), plus installs Microsoft Edge WebView2 Runtime if absent on older Windows 10 PCs.
 </details>
 
 <details>

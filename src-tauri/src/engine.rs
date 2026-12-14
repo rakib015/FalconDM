@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 static YT_DLP_NO_CHECK_CERT: AtomicBool = AtomicBool::new(false);
 static TOOL_INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub const MEDIA_ENGINE_MISSING_MSG: &str = "Media engine is missing or blocked by antivirus. Click Repair.";
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader as AsyncBufReader};
@@ -148,14 +149,60 @@ impl DownloadManager {
         clean
     }
 
-    pub async fn suggested_dir_for_page(&self, page_title: Option<&str>) -> Option<String> {
+    fn strip_filename_ext(filename: &str) -> &str {
+        if let Some(dot) = filename.rfind('.') {
+            let ext = &filename[dot + 1..];
+            if !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return &filename[..dot];
+            }
+        }
+        filename
+    }
+
+    fn normalize_for_similarity(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    }
+
+    pub fn is_page_title_similar_to_filename(page_title: &str, filename: &str) -> bool {
+        let norm_title = Self::normalize_for_similarity(page_title);
+        let stem = Self::strip_filename_ext(filename.trim());
+        let norm_file = Self::normalize_for_similarity(stem);
+        if norm_title.is_empty() || norm_file.is_empty() {
+            return false;
+        }
+        if norm_title.contains(&norm_file) || norm_file.contains(&norm_title) {
+            return true;
+        }
+        if norm_title.chars().count() >= 24 && norm_file.chars().count() >= 24 {
+            return norm_title.chars().take(24).eq(norm_file.chars().take(24));
+        }
+        false
+    }
+
+    pub async fn suggested_dir_for_page(
+        &self,
+        page_title: Option<&str>,
+        filename: Option<&str>,
+    ) -> Option<String> {
         let s = self.settings.read().await;
         if !s.auto_folder_by_page_title {
             return None;
         }
-        let folder_name = page_title
-            .map(Self::sanitize_folder_component)
-            .filter(|n| !n.is_empty())?;
+        let raw_title = page_title?;
+        let folder_name = Self::sanitize_folder_component(raw_title);
+        if folder_name.is_empty() {
+            return None;
+        }
+        if let Some(fname) = filename.map(str::trim).filter(|f| !f.is_empty()) {
+            if Self::is_page_title_similar_to_filename(&folder_name, fname)
+                || Self::is_page_title_similar_to_filename(raw_title, fname)
+            {
+                return None;
+            }
+        }
         let full = PathBuf::from(&s.default_download_dir).join(folder_name);
         Some(full.to_string_lossy().to_string())
     }
@@ -170,14 +217,18 @@ impl DownloadManager {
     ) -> bool {
         let is_media = is_media_site(&url)
             || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
-        let clean_title = page_title
-            .as_deref()
-            .map(Self::sanitize_folder_component)
-            .unwrap_or_default();
         let suggested_dir = self
-            .suggested_dir_for_page(page_title.as_deref())
+            .suggested_dir_for_page(page_title.as_deref(), filename.as_deref())
             .await
             .unwrap_or_default();
+        let clean_title = if suggested_dir.is_empty() {
+            String::new()
+        } else {
+            page_title
+                .as_deref()
+                .map(Self::sanitize_folder_component)
+                .unwrap_or_default()
+        };
         let payload = serde_json::json!({
             "url": url,
             "filename": filename.unwrap_or_default(),
@@ -1103,12 +1154,12 @@ impl DownloadManager {
         } else {
             args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
-        let yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id)).await {
+        let mut yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id)).await {
             Ok(p) => p,
-            Err(e) => {
+            Err(_) => {
                 if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                     t.status = TaskStatus::Error;
-                    t.error_message = e;
+                    t.error_message = MEDIA_ENGINE_MISSING_MSG.to_string();
                 }
                 self.save_state().await;
                 self.emit_tasks().await;
@@ -1134,6 +1185,17 @@ impl DownloadManager {
         run_args.extend(args.clone());
 
         let mut outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &run_args, &stop_flag).await;
+        if outcome.is_err() {
+            match self.force_reinstall_yt_dlp(Some(&task_id)).await {
+                Ok(repaired_bin) => {
+                    yt_dlp_bin = repaired_bin;
+                    outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &run_args, &stop_flag).await;
+                }
+                Err(_) => {
+                    outcome = Err(MEDIA_ENGINE_MISSING_MSG.to_string());
+                }
+            }
+        }
         if !YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
             if let Ok(Some(ref err_text)) = outcome {
                 let lower = err_text.to_lowercase();
@@ -1178,10 +1240,10 @@ impl DownloadManager {
                     }
                 }
             }
-            Err(e) => {
+            Err(_) => {
                 if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                     t.status = TaskStatus::Error;
-                    t.error_message = format!("Could not launch yt-dlp: {}", e);
+                    t.error_message = MEDIA_ENGINE_MISSING_MSG.to_string();
                 }
             }
         }
@@ -2052,24 +2114,32 @@ impl DownloadManager {
         Ok(out_str)
     }
 
+    fn is_valid_binary(path: &Path) -> bool {
+        fs::metadata(path)
+            .map(|m| m.is_file() && m.len() > 100_000)
+            .unwrap_or(false)
+    }
+
     fn find_existing_binary(name: &str) -> Option<PathBuf> {
+        if let Some(local) = dirs::data_local_dir() {
+            let bin_path = local.join("FalconDM").join("bin").join(name);
+            if Self::is_valid_binary(&bin_path) {
+                return Some(bin_path);
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let direct = dir.join(name);
-                if direct.is_file() {
+                if Self::is_valid_binary(&direct) {
                     return Some(direct);
                 }
                 let sub = dir.join("bin").join(name);
-                if sub.is_file() {
+                if Self::is_valid_binary(&sub) {
                     return Some(sub);
                 }
             }
         }
         if let Some(local) = dirs::data_local_dir() {
-            let bin_path = local.join("FalconDM").join("bin").join(name);
-            if bin_path.is_file() {
-                return Some(bin_path);
-            }
             if name.eq_ignore_ascii_case("ffmpeg.exe") {
                 let winget_dir = local.join("Microsoft").join("WinGet").join("Packages");
                 if let Ok(pkgs) = fs::read_dir(&winget_dir) {
@@ -2078,7 +2148,7 @@ impl DownloadManager {
                             if let Ok(sub) = fs::read_dir(entry.path()) {
                                 for inner in sub.flatten() {
                                     let cand = inner.path().join("bin").join("ffmpeg.exe");
-                                    if cand.is_file() {
+                                    if Self::is_valid_binary(&cand) {
                                         return Some(cand);
                                     }
                                 }
@@ -2092,7 +2162,7 @@ impl DownloadManager {
                 if let Ok(pys) = fs::read_dir(&py_dir) {
                     for entry in pys.flatten() {
                         let cand = entry.path().join("Scripts").join("yt-dlp.exe");
-                        if cand.is_file() {
+                        if Self::is_valid_binary(&cand) {
                             return Some(cand);
                         }
                     }
@@ -2102,7 +2172,7 @@ impl DownloadManager {
         if let Some(path_env) = std::env::var_os("PATH") {
             for dir in std::env::split_paths(&path_env) {
                 let cand = dir.join(name);
-                if cand.is_file() {
+                if Self::is_valid_binary(&cand) {
                     return Some(cand);
                 }
             }
@@ -2110,14 +2180,12 @@ impl DownloadManager {
         None
     }
 
-    pub async fn ensure_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
-        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
-            return Ok(p);
-        }
+    pub async fn force_reinstall_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
         let _guard = TOOL_INSTALL_LOCK.lock().await;
-        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
-            return Ok(p);
-        }
+        self.download_yt_dlp_to_bin(task_id, "Repairing media engine (yt-dlp.exe)...").await
+    }
+
+    async fn download_yt_dlp_to_bin(&self, task_id: Option<&str>, status_msg: &str) -> Result<PathBuf, String> {
         let bin_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("FalconDM")
@@ -2128,7 +2196,7 @@ impl DownloadManager {
 
         if let Some(tid) = task_id {
             if let Some(t) = self.tasks.write().await.get_mut(tid) {
-                t.error_message = "Installing media engine (yt-dlp.exe)...".to_string();
+                t.error_message = status_msg.to_string();
             }
             self.emit_tasks().await;
         }
@@ -2148,6 +2216,9 @@ impl DownloadManager {
             .bytes()
             .await
             .map_err(|e| format!("Failed reading yt-dlp.exe payload: {}", e))?;
+        if bytes.len() <= 100_000 {
+            return Err("Downloaded yt-dlp.exe binary was incomplete.".to_string());
+        }
         fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing yt-dlp.exe: {}", e))?;
         fs::rename(&tmp, &dest).map_err(|e| format!("Failed saving yt-dlp.exe: {}", e))?;
 
@@ -2160,14 +2231,23 @@ impl DownloadManager {
         Ok(dest)
     }
 
-    pub async fn ensure_ffmpeg(&self, task_id: Option<&str>) -> Option<PathBuf> {
-        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
-            return Some(p);
+    pub async fn ensure_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
+            return Ok(p);
         }
         let _guard = TOOL_INSTALL_LOCK.lock().await;
-        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
-            return Some(p);
+        if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
+            return Ok(p);
         }
+        self.download_yt_dlp_to_bin(task_id, "Installing media engine (yt-dlp.exe)...").await
+    }
+
+    pub async fn force_reinstall_ffmpeg(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        self.download_ffmpeg_to_bin(task_id).await
+    }
+
+    async fn download_ffmpeg_to_bin(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
         let bin_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("FalconDM")
@@ -2202,7 +2282,7 @@ impl DownloadManager {
             }
         }
         if !ok {
-            return None;
+            return Err("Failed to download FFmpeg runtime.".to_string());
         }
 
         #[cfg(target_os = "windows")]
@@ -2233,11 +2313,28 @@ impl DownloadManager {
             }
             self.emit_tasks().await;
         }
-        if dest_ffmpeg.is_file() {
-            Some(dest_ffmpeg)
+        if Self::is_valid_binary(&dest_ffmpeg) {
+            Ok(dest_ffmpeg)
         } else {
-            None
+            Err("FFmpeg binary missing after extraction.".to_string())
         }
+    }
+
+    pub async fn ensure_ffmpeg(&self, task_id: Option<&str>) -> Option<PathBuf> {
+        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
+            return Some(p);
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
+            return Some(p);
+        }
+        self.download_ffmpeg_to_bin(task_id).await.ok()
+    }
+
+    pub async fn repair_media_engine(&self, task_id: Option<&str>) -> Result<String, String> {
+        self.force_reinstall_yt_dlp(task_id).await?;
+        self.force_reinstall_ffmpeg(task_id).await?;
+        Ok("Media engine repaired (yt-dlp & FFmpeg ready).".to_string())
     }
 }
 
@@ -2291,5 +2388,29 @@ mod tests {
         let space = DownloadManager::available_disk_space(Path::new("."));
         assert!(space.is_some());
         assert!(space.unwrap() > 0);
+    }
+
+    #[test]
+    fn test_page_title_similarity_deduplication() {
+        assert!(DownloadManager::is_page_title_similar_to_filename(
+            "Kaho Na Kaho - 8K_4K Music Video _ Emraan Hashmi, Mallika Sheraw",
+            "Kaho Na Kaho - 8K_4K Music Video _ Emraan Hashmi, Mallika Sherawat _ Amir Jamal _ Anu Malik _ Murder.mp3"
+        ));
+        assert!(DownloadManager::is_page_title_similar_to_filename(
+            "Me at the zoo - YouTube",
+            "Me at the zoo.mp4"
+        ));
+        assert!(!DownloadManager::is_page_title_similar_to_filename(
+            "Ubuntu 24.04 Release Archive",
+            "sha256sums.txt"
+        ));
+    }
+
+    #[test]
+    fn test_media_engine_error_message() {
+        assert_eq!(
+            MEDIA_ENGINE_MISSING_MSG,
+            "Media engine is missing or blocked by antivirus. Click Repair."
+        );
     }
 }
