@@ -284,9 +284,19 @@ impl DownloadManager {
             settings.huggingface_acceleration_enabled,
         );
 
+        let url_name = Self::extract_filename_from_url(&resolved.resolved_url);
         let initial_name = custom_filename
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| Self::extract_filename_from_url(&resolved.resolved_url));
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let has_ext = Path::new(&s).extension().is_some();
+                if !has_ext && Path::new(&url_name).extension().is_some() && url_name != "download.bin" {
+                    url_name.clone()
+                } else {
+                    s
+                }
+            })
+            .unwrap_or(url_name);
         let clean_name = sanitize_filename(&initial_name);
         let category = detect_category(&clean_name, &resolved.resolved_url);
 
@@ -606,7 +616,8 @@ impl DownloadManager {
             t.latency_ms = probed_latency;
             t.num_connections = final_conns;
             if let Some(pname) = probed_name {
-                let is_generic = t.filename == "download.bin" || t.filename == "file" || t.filename.len() > 80;
+                let no_ext = Path::new(&t.filename).extension().is_none();
+                let is_generic = no_ext || t.filename == "download.bin" || t.filename == "file" || t.filename.len() > 80;
                 if is_generic {
                     let parent = Path::new(&t.save_path).parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
                     let (unique_name, unique_path) = Self::unique_save_path(&parent, &pname);

@@ -114,9 +114,14 @@ document.addEventListener("click", function (e) {
 
   const rawText = link.innerText?.trim() || "";
   const nameAttr = link.getAttribute("download") || "";
-  const candidateName = nameAttr || rawText;
+  const hasExt = (s) => DOWNLOAD_EXTS.some((ext) => s.toLowerCase().endsWith(ext));
+  const candidateName = (nameAttr && hasExt(nameAttr))
+    ? nameAttr
+    : (rawText && hasExt(rawText) && rawText.length < 120)
+      ? rawText
+      : "";
 
-  if (link.hasAttribute("download") || isDownloadable(href, candidateName)) {
+  if (link.hasAttribute("download") || isDownloadable(href, nameAttr || rawText)) {
     e.preventDefault();
     e.stopPropagation();
     browserAPI.runtime.sendMessage({
