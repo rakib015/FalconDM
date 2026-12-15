@@ -1,6 +1,6 @@
 use crate::models::{
     detect_category, is_media_site, sanitize_filename, AppSettings, DownloadTask, MediaFormat,
-    MediaProbeResult, Segment, TaskStatus,
+    MediaProbeResult, Segment, SiteRule, TaskStatus,
 };
 use crate::resolvers::resolve_url;
 use futures_util::StreamExt;
@@ -9,7 +9,7 @@ use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE}
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,7 @@ pub struct DownloadManager {
     pub speed_limit_kbps: Arc<AtomicU64>,
     pub rate_window_start_ms: Arc<AtomicU64>,
     pub rate_window_bytes: Arc<AtomicU64>,
+    pub task_speed_limits: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
 }
 
 impl DownloadManager {
@@ -98,6 +99,7 @@ impl DownloadManager {
             speed_limit_kbps: Arc::new(AtomicU64::new(initial_speed_limit)),
             rate_window_start_ms: Arc::new(AtomicU64::new(0)),
             rate_window_bytes: Arc::new(AtomicU64::new(0)),
+            task_speed_limits: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -394,6 +396,7 @@ impl DownloadManager {
             md5: String::new(),
             segments: Vec::new(),
             headers: headers.unwrap_or_default(),
+            speed_limit_kbps: 0,
             created_at: now,
         };
 
@@ -463,15 +466,84 @@ impl DownloadManager {
         }
     }
 
+    pub fn effective_speed_limit_kbps(global_kbps: u64, task_kbps: u64) -> u64 {
+        match (global_kbps, task_kbps) {
+            (0, t) => t,
+            (g, 0) => g,
+            (g, t) => g.min(t),
+        }
+    }
+
+    pub fn match_site_rule<'a>(rules: &'a [SiteRule], raw_url: &str) -> Option<&'a SiteRule> {
+        let parsed = url::Url::parse(raw_url).ok()?;
+        let host = parsed.host_str()?.to_lowercase();
+        for rule in rules {
+            let mut pat = rule.domain_pattern.trim().to_lowercase();
+            if pat.is_empty() {
+                continue;
+            }
+            pat = pat
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if pat.is_empty() {
+                continue;
+            }
+            if let Some(suffix) = pat.strip_prefix("*.") {
+                if host == suffix || host.ends_with(&format!(".{}", suffix)) {
+                    return Some(rule);
+                }
+            } else if host == pat || host.ends_with(&format!(".{}", pat)) {
+                return Some(rule);
+            }
+        }
+        None
+    }
+
+    pub async fn set_task_speed_limit(&self, task_id: &str, limit_kbps: u64) {
+        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+            t.speed_limit_kbps = limit_kbps;
+        }
+        if let Some(atom) = self.task_speed_limits.read().await.get(task_id) {
+            atom.store(limit_kbps, Ordering::Relaxed);
+        }
+        self.save_state().await;
+        self.emit_tasks().await;
+    }
+
     pub async fn remove_task(&self, task_id: &str, delete_file: bool) {
         if let Some(flag) = self.cancel_flags.read().await.get(task_id) {
             flag.store(true, Ordering::SeqCst);
         }
         let removed = self.tasks.write().await.remove(task_id);
         self.cancel_flags.write().await.remove(task_id);
+        self.task_speed_limits.write().await.remove(task_id);
         if delete_file {
             if let Some(t) = removed {
-                let _ = fs::remove_file(&t.save_path);
+                let p = PathBuf::from(&t.save_path);
+                if p.is_file() {
+                    #[cfg(windows)]
+                    {
+                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                        let escaped = t.save_path.replace('\'', "''");
+                        let ps = format!(
+                            "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                             [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+                            escaped
+                        );
+                        let mut cmd = Command::new("powershell");
+                        cmd.args(["-NoProfile", "-Command", &ps]);
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        let _ = cmd.output().await;
+                    }
+                    if p.is_file() {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
             }
         }
         self.save_state().await;
@@ -552,7 +624,7 @@ impl DownloadManager {
         let stop_flag = Arc::new(AtomicBool::new(false));
         self.cancel_flags.write().await.insert(task_id.clone(), stop_flag.clone());
 
-        let task_snapshot = match self.tasks.read().await.get(&task_id).cloned() {
+        let mut task_snapshot = match self.tasks.read().await.get(&task_id).cloned() {
             Some(t) => t,
             None => return,
         };
@@ -561,6 +633,16 @@ impl DownloadManager {
         if is_media_site(&task_snapshot.original_url) || !task_snapshot.format_id.is_empty() {
             self.run_media_task(task_id, task_snapshot, stop_flag).await;
             return;
+        }
+
+        let settings_pre = self.settings.read().await.clone();
+        let matched_rule = Self::match_site_rule(&settings_pre.site_rules, &task_snapshot.url).cloned();
+        if let Some(ref rule) = matched_rule {
+            if let Some(ref ref_url) = rule.referer {
+                if !ref_url.trim().is_empty() && !task_snapshot.headers.keys().any(|k| k.eq_ignore_ascii_case("referer")) {
+                    task_snapshot.headers.insert("Referer".to_string(), ref_url.trim().to_string());
+                }
+            }
         }
 
         // Probe HTTP target (try primary + mirrors)
@@ -576,8 +658,10 @@ impl DownloadManager {
         let mut use_insecure_tls = false;
         let mut last_probe_err = String::new();
 
-        let http_client = self.build_http_client(false).await;
-        let insecure_http_client = self.build_http_client(true).await;
+        let rule_proxy = matched_rule.as_ref().and_then(|r| r.proxy_url.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+        let rule_ua = matched_rule.as_ref().and_then(|r| r.user_agent.as_deref()).map(str::trim).filter(|s| !s.is_empty());
+        let http_client = self.build_http_client_for(false, rule_proxy, rule_ua).await;
+        let insecure_http_client = self.build_http_client_for(true, rule_proxy, rule_ua).await;
 
         for cand in &candidate_urls {
             if stop_flag.load(Ordering::SeqCst) {
@@ -650,6 +734,13 @@ impl DownloadManager {
         }
         if !probed_resumable || probed_size == 0 {
             final_conns = 1;
+        }
+        if let Some(ref rule) = matched_rule {
+            if let Some(rule_conns) = rule.connections {
+                if rule_conns >= 1 {
+                    final_conns = final_conns.min(rule_conns.clamp(1, 32));
+                }
+            }
         }
 
         let save_path = {
@@ -752,6 +843,16 @@ impl DownloadManager {
                 .collect();
 
             let mut handles = Vec::new();
+            let task_limit_ref = {
+                let mut map = self.task_speed_limits.write().await;
+                map.entry(task_id.clone())
+                    .or_insert_with(|| Arc::new(AtomicU64::new(task_snapshot.speed_limit_kbps)))
+                    .clone()
+            };
+            task_limit_ref.store(task_snapshot.speed_limit_kbps, Ordering::Relaxed);
+            let task_win_start_ref = Arc::new(AtomicU64::new(0));
+            let task_win_bytes_ref = Arc::new(AtomicU64::new(0));
+
             for seg in seg_list {
                 if seg.status == "completed" || (probed_size > 0 && seg.current > seg.end) {
                     continue;
@@ -768,6 +869,9 @@ impl DownloadManager {
                 let limit_ref = self.speed_limit_kbps.clone();
                 let win_start_ref = self.rate_window_start_ms.clone();
                 let win_bytes_ref = self.rate_window_bytes.clone();
+                let t_limit = task_limit_ref.clone();
+                let t_win_start = task_win_start_ref.clone();
+                let t_win_bytes = task_win_bytes_ref.clone();
 
                 let h = tokio::spawn(async move {
                     Self::download_segment(
@@ -784,6 +888,9 @@ impl DownloadManager {
                         limit_ref,
                         win_start_ref,
                         win_bytes_ref,
+                        t_limit,
+                        t_win_start,
+                        t_win_bytes,
                     )
                     .await;
                 });
@@ -891,6 +998,35 @@ impl DownloadManager {
         }
     }
 
+    fn check_rate_window(
+        limit_kbps: u64,
+        written: u64,
+        win_start_ms: &AtomicU64,
+        win_bytes: &AtomicU64,
+    ) -> Option<u64> {
+        if limit_kbps == 0 {
+            return None;
+        }
+        let budget = ((limit_kbps * 1024) / 4).max(4096);
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let win_start = win_start_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(win_start) >= 250 {
+            win_start_ms.store(now_ms, Ordering::Relaxed);
+            win_bytes.store(written, Ordering::Relaxed);
+            None
+        } else {
+            let used = win_bytes.fetch_add(written, Ordering::Relaxed) + written;
+            if used > budget {
+                Some(250u64.saturating_sub(now_ms.saturating_sub(win_start)).clamp(15, 250))
+            } else {
+                None
+            }
+        }
+    }
+
     async fn download_segment(
         client: reqwest::Client,
         url: String,
@@ -905,6 +1041,9 @@ impl DownloadManager {
         speed_limit_kbps: Arc<AtomicU64>,
         rate_window_start_ms: Arc<AtomicU64>,
         rate_window_bytes: Arc<AtomicU64>,
+        task_limit_kbps: Arc<AtomicU64>,
+        task_win_start_ms: Arc<AtomicU64>,
+        task_win_bytes: Arc<AtomicU64>,
     ) {
         const MAX_SEGMENT_RETRIES: u32 = 4;
 
@@ -1007,23 +1146,13 @@ impl DownloadManager {
                                         if use_range && seg.current > seg.end {
                                             break;
                                         }
-                                        let limit_kbps = speed_limit_kbps.load(Ordering::Relaxed);
-                                        if limit_kbps > 0 {
-                                            let budget = ((limit_kbps * 1024) / 4).max(4096);
-                                            let now_ms = SystemTime::now()
-                                                .duration_since(UNIX_EPOCH)
-                                                .map(|d| d.as_millis() as u64)
-                                                .unwrap_or(0);
-                                            let win_start = rate_window_start_ms.load(Ordering::Relaxed);
-                                            if now_ms.saturating_sub(win_start) >= 250 {
-                                                rate_window_start_ms.store(now_ms, Ordering::Relaxed);
-                                                rate_window_bytes.store(written as u64, Ordering::Relaxed);
-                                            } else {
-                                                let used = rate_window_bytes.fetch_add(written as u64, Ordering::Relaxed) + written as u64;
-                                                if used > budget && !stop_flag.load(Ordering::SeqCst) {
-                                                    let rem_ms = 250u64.saturating_sub(now_ms.saturating_sub(win_start)).clamp(15, 250);
-                                                    tokio::time::sleep(Duration::from_millis(rem_ms)).await;
-                                                }
+                                        let g_lim = speed_limit_kbps.load(Ordering::Relaxed);
+                                        let t_lim = task_limit_kbps.load(Ordering::Relaxed);
+                                        let sleep_g = Self::check_rate_window(g_lim, written as u64, &rate_window_start_ms, &rate_window_bytes);
+                                        let sleep_t = Self::check_rate_window(t_lim, written as u64, &task_win_start_ms, &task_win_bytes);
+                                        if let Some(rem_ms) = sleep_g.max(sleep_t) {
+                                            if !stop_flag.load(Ordering::SeqCst) {
+                                                tokio::time::sleep(Duration::from_millis(rem_ms)).await;
                                             }
                                         }
                                     }
@@ -1154,12 +1283,19 @@ impl DownloadManager {
         } else {
             args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
         }
-        let mut yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id)).await {
+        let mut yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id), Some(&stop_flag)).await {
             Ok(p) => p,
             Err(_) => {
+                let paused = stop_flag.load(Ordering::SeqCst);
                 if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
-                    t.status = TaskStatus::Error;
-                    t.error_message = MEDIA_ENGINE_MISSING_MSG.to_string();
+                    if paused {
+                        t.status = TaskStatus::Paused;
+                        t.error_message.clear();
+                    } else {
+                        t.status = TaskStatus::Error;
+                        t.error_message = MEDIA_ENGINE_MISSING_MSG.to_string();
+                    }
+                    t.speed_bps = 0.0;
                 }
                 self.save_state().await;
                 self.emit_tasks().await;
@@ -1167,14 +1303,35 @@ impl DownloadManager {
                 return;
             }
         };
-        if let Some(ffmpeg_exe) = self.ensure_ffmpeg(Some(&task_id)).await {
+        if let Some(ffmpeg_exe) = self.ensure_ffmpeg(Some(&task_id), Some(&stop_flag)).await {
             if let Some(dir) = ffmpeg_exe.parent() {
                 args.extend(["--ffmpeg-location".to_string(), dir.to_string_lossy().to_string()]);
             }
         }
-        let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
+        if stop_flag.load(Ordering::SeqCst) {
+            if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                t.status = TaskStatus::Paused;
+                t.error_message.clear();
+                t.speed_bps = 0.0;
+            }
+            self.save_state().await;
+            self.emit_tasks().await;
+            self.promote_queued_tasks().await;
+            return;
+        }
+        let settings_now = self.settings.read().await.clone();
+        let media_rule = Self::match_site_rule(&settings_now.site_rules, &task.original_url);
+        let proxy_url = media_rule
+            .and_then(|r| r.proxy_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| settings_now.proxy_url.trim())
+            .to_string();
         if !proxy_url.is_empty() {
             args.extend(["--proxy".to_string(), proxy_url]);
+        }
+        if let Some(ua) = media_rule.and_then(|r| r.user_agent.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+            args.extend(["--user-agent".to_string(), ua.to_string()]);
         }
         args.push(task.original_url.clone());
 
@@ -1483,7 +1640,7 @@ impl DownloadManager {
 
     pub async fn probe_media(&self, url: &str) -> MediaProbeResult {
         let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
-        let yt_dlp_bin = match self.ensure_yt_dlp(None).await {
+        let yt_dlp_bin = match self.ensure_yt_dlp(None, None).await {
             Ok(p) => p,
             Err(_) => PathBuf::from("yt-dlp"),
         };
@@ -2044,19 +2201,34 @@ impl DownloadManager {
         }
     }
 
-    pub async fn build_http_client(&self, insecure: bool) -> reqwest::Client {
-        let proxy_url = self.settings.read().await.proxy_url.trim().to_string();
-        if !proxy_url.is_empty() {
-            if let Ok(proxy) = reqwest::Proxy::all(&proxy_url) {
-                if let Ok(c) = reqwest::Client::builder()
-                    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.0")
-                    .connect_timeout(Duration::from_secs(15))
-                    .danger_accept_invalid_certs(insecure)
-                    .proxy(proxy)
-                    .build()
-                {
-                    return c;
+    pub async fn build_http_client_for(
+        &self,
+        insecure: bool,
+        proxy_override: Option<&str>,
+        ua_override: Option<&str>,
+    ) -> reqwest::Client {
+        let global_proxy = self.settings.read().await.proxy_url.trim().to_string();
+        let proxy_url = proxy_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(global_proxy.as_str());
+        let ua = ua_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.1");
+
+        if !proxy_url.is_empty() || ua_override.is_some() {
+            let mut builder = reqwest::Client::builder()
+                .user_agent(ua)
+                .connect_timeout(Duration::from_secs(15))
+                .danger_accept_invalid_certs(insecure);
+            if !proxy_url.is_empty() {
+                if let Ok(proxy) = reqwest::Proxy::all(proxy_url) {
+                    builder = builder.proxy(proxy);
                 }
+            }
+            if let Ok(c) = builder.build() {
+                return c;
             }
         }
         if insecure {
@@ -2064,6 +2236,10 @@ impl DownloadManager {
         } else {
             self.client.clone()
         }
+    }
+
+    pub async fn build_http_client(&self, insecure: bool) -> reqwest::Client {
+        self.build_http_client_for(insecure, None, None).await
     }
 
     pub async fn convert_media(&self, task_id: &str, target_ext: &str) -> Result<String, String> {
@@ -2087,7 +2263,7 @@ impl DownloadManager {
         let out_str = out_path.to_string_lossy().to_string();
 
         let ffmpeg_bin = self
-            .ensure_ffmpeg(Some(task_id))
+            .ensure_ffmpeg(Some(task_id), None)
             .await
             .ok_or_else(|| "Could not find or install ffmpeg.exe".to_string())?;
         let mut cmd = Command::new(&ffmpeg_bin);
@@ -2180,12 +2356,141 @@ impl DownloadManager {
         None
     }
 
-    pub async fn force_reinstall_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
-        let _guard = TOOL_INSTALL_LOCK.lock().await;
-        self.download_yt_dlp_to_bin(task_id, "Repairing media engine (yt-dlp.exe)...").await
+    fn is_recently_installed(path: &Path, max_age_secs: u64) -> bool {
+        if !Self::is_valid_binary(path) {
+            return false;
+        }
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map(|age| age.as_secs() < max_age_secs)
+            .unwrap_or(false)
     }
 
-    async fn download_yt_dlp_to_bin(&self, task_id: Option<&str>, status_msg: &str) -> Result<PathBuf, String> {
+    async fn emit_media_engine_progress(&self, task_id: Option<&str>, msg: &str) {
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.write().await.get_mut(tid) {
+                t.error_message = msg.to_string();
+            }
+            self.emit_tasks().await;
+        }
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            if !handle.webview_windows().is_empty() {
+                let _ = handle.emit("media-repair-progress", serde_json::json!({ "message": msg }));
+            }
+        }
+    }
+
+    async fn download_to_part_with_progress(
+        &self,
+        url: &str,
+        tmp_path: &Path,
+        label: &str,
+        task_id: Option<&str>,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<u64, String> {
+        let client = self.build_http_client(false).await;
+        let resp = client
+            .get(url)
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach {}: {}", label, e))?;
+        if !resp.status().is_success() {
+            return Err(format!("{} download failed with HTTP {}", label, resp.status()));
+        }
+        let total_bytes = resp.content_length().unwrap_or(0);
+        let mut file = File::create(tmp_path)
+            .map_err(|e| format!("Failed creating {}: {}", tmp_path.display(), e))?;
+        let mut stream = resp.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let started = Instant::now();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+        self.emit_media_engine_progress(task_id, &format!("Downloading {}...", label)).await;
+
+        let mut transfer_err: Option<String> = None;
+        loop {
+            if stop_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+                transfer_err = Some("Cancelled".to_string());
+                break;
+            }
+            let next = match tokio::time::timeout(Duration::from_secs(30), stream.next()).await {
+                Ok(n) => n,
+                Err(_) => {
+                    transfer_err = Some(format!("{} download timed out (stalled >30s).", label));
+                    break;
+                }
+            };
+            let Some(chunk_res) = next else {
+                break;
+            };
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    transfer_err = Some(format!("Failed reading {} stream: {}", label, e));
+                    break;
+                }
+            };
+            if let Err(e) = file.write_all(&chunk) {
+                transfer_err = Some(format!("Failed writing {}: {}", label, e));
+                break;
+            }
+            downloaded += chunk.len() as u64;
+
+            if last_emit.elapsed() >= Duration::from_millis(250) {
+                last_emit = Instant::now();
+                let secs = started.elapsed().as_secs_f64().max(0.1);
+                let mb_s = (downloaded as f64 / (1024.0 * 1024.0)) / secs;
+                let msg = if total_bytes > 0 {
+                    let pct = (downloaded as f64 * 100.0 / total_bytes as f64).min(99.9);
+                    format!(
+                        "{}: {:.0}% ({:.1} / {:.1} MB) • {:.1} MB/s",
+                        label,
+                        pct,
+                        downloaded as f64 / (1024.0 * 1024.0),
+                        total_bytes as f64 / (1024.0 * 1024.0),
+                        mb_s
+                    )
+                } else {
+                    format!(
+                        "{}: {:.1} MB • {:.1} MB/s",
+                        label,
+                        downloaded as f64 / (1024.0 * 1024.0),
+                        mb_s
+                    )
+                };
+                self.emit_media_engine_progress(task_id, &msg).await;
+            }
+        }
+
+        if let Some(err) = transfer_err {
+            drop(file);
+            let _ = fs::remove_file(tmp_path);
+            self.emit_media_engine_progress(task_id, "").await;
+            return Err(err);
+        }
+        if let Err(e) = file.flush() {
+            drop(file);
+            let _ = fs::remove_file(tmp_path);
+            self.emit_media_engine_progress(task_id, "").await;
+            return Err(format!("Failed flushing {}: {}", label, e));
+        }
+        Ok(downloaded)
+    }
+
+    pub async fn force_reinstall_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        self.download_yt_dlp_to_bin(task_id, "Repairing yt-dlp.exe", None).await
+    }
+
+    async fn download_yt_dlp_to_bin(
+        &self,
+        task_id: Option<&str>,
+        label: &str,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
         let bin_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("FalconDM")
@@ -2194,44 +2499,30 @@ impl DownloadManager {
         let dest = bin_dir.join("yt-dlp.exe");
         let tmp = bin_dir.join("yt-dlp.exe.part");
 
-        if let Some(tid) = task_id {
-            if let Some(t) = self.tasks.write().await.get_mut(tid) {
-                t.error_message = status_msg.to_string();
-            }
-            self.emit_tasks().await;
-        }
-
-        let client = self.build_http_client(false).await;
         let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-        let resp = client
-            .get(url)
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to download yt-dlp.exe: {}", e))?;
-        if !resp.status().is_success() {
-            return Err(format!("yt-dlp.exe download failed with HTTP {}", resp.status()));
-        }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Failed reading yt-dlp.exe payload: {}", e))?;
-        if bytes.len() <= 100_000 {
+        let size = self
+            .download_to_part_with_progress(url, &tmp, label, task_id, stop_flag)
+            .await?;
+        if size <= 100_000 {
+            let _ = fs::remove_file(&tmp);
+            self.emit_media_engine_progress(task_id, "").await;
             return Err("Downloaded yt-dlp.exe binary was incomplete.".to_string());
         }
-        fs::write(&tmp, &bytes).map_err(|e| format!("Failed writing yt-dlp.exe: {}", e))?;
-        fs::rename(&tmp, &dest).map_err(|e| format!("Failed saving yt-dlp.exe: {}", e))?;
-
-        if let Some(tid) = task_id {
-            if let Some(t) = self.tasks.write().await.get_mut(tid) {
-                t.error_message.clear();
-            }
-            self.emit_tasks().await;
+        if fs::rename(&tmp, &dest).is_err() {
+            let _ = fs::remove_file(&tmp);
+            self.emit_media_engine_progress(task_id, "").await;
+            return Err("Media engine is busy in an active download. Pause active videos and click Repair again.".to_string());
         }
+
+        self.emit_media_engine_progress(task_id, "").await;
         Ok(dest)
     }
 
-    pub async fn ensure_yt_dlp(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+    pub async fn ensure_yt_dlp(
+        &self,
+        task_id: Option<&str>,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
         if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
             return Ok(p);
         }
@@ -2239,80 +2530,123 @@ impl DownloadManager {
         if let Some(p) = Self::find_existing_binary("yt-dlp.exe") {
             return Ok(p);
         }
-        self.download_yt_dlp_to_bin(task_id, "Installing media engine (yt-dlp.exe)...").await
+        self.download_yt_dlp_to_bin(task_id, "Installing yt-dlp.exe", stop_flag).await
     }
 
     pub async fn force_reinstall_ffmpeg(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
         let _guard = TOOL_INSTALL_LOCK.lock().await;
-        self.download_ffmpeg_to_bin(task_id).await
+        self.download_ffmpeg_to_bin(task_id, "Repairing FFmpeg", None).await
     }
 
-    async fn download_ffmpeg_to_bin(&self, task_id: Option<&str>) -> Result<PathBuf, String> {
+    async fn download_ffmpeg_to_bin(
+        &self,
+        task_id: Option<&str>,
+        label: &str,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
         let bin_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("FalconDM")
             .join("bin");
         let _ = fs::create_dir_all(&bin_dir);
         let dest_ffmpeg = bin_dir.join("ffmpeg.exe");
+        let dest_part = bin_dir.join("ffmpeg.exe.part");
 
-        if let Some(tid) = task_id {
-            if let Some(t) = self.tasks.write().await.get_mut(tid) {
-                t.error_message = "Installing FFmpeg media muxer (one-time setup)...".to_string();
-            }
-            self.emit_tasks().await;
-        }
-
-        let zip_path = std::env::temp_dir().join("falcondm_ffmpeg.zip");
-        let client = self.build_http_client(false).await;
-        let urls = [
-            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
-            "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        let sources = [
+            ("https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-win32-x64.gz", "gz"),
+            ("https://github.com/ffbinaries/ffbinaries-prebuilt/releases/download/v6.1/ffmpeg-6.1-win-64.zip", "zip"),
+            ("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip", "zip"),
         ];
-        let mut ok = false;
-        for url in urls {
-            if let Ok(resp) = client.get(url).timeout(Duration::from_secs(180)).send().await {
-                if resp.status().is_success() {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if fs::write(&zip_path, &bytes).is_ok() {
-                            ok = true;
-                            break;
-                        }
+
+        let mut downloaded_pkg: Option<(PathBuf, &str)> = None;
+        let mut last_err = "Failed to download FFmpeg runtime.".to_string();
+        for (url, kind) in sources {
+            if stop_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+                self.emit_media_engine_progress(task_id, "").await;
+                return Err("Cancelled".to_string());
+            }
+            let pkg_path = std::env::temp_dir().join(if kind == "gz" {
+                "falcondm_ffmpeg.gz.part"
+            } else {
+                "falcondm_ffmpeg.zip.part"
+            });
+            match self
+                .download_to_part_with_progress(url, &pkg_path, label, task_id, stop_flag)
+                .await
+            {
+                Ok(n) if n > 1_000_000 => {
+                    downloaded_pkg = Some((pkg_path, kind));
+                    break;
+                }
+                Ok(_) => {
+                    let _ = fs::remove_file(&pkg_path);
+                    last_err = "Downloaded FFmpeg package was incomplete.".to_string();
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&pkg_path);
+                    last_err = e;
+                    if stop_flag.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false) {
+                        self.emit_media_engine_progress(task_id, "").await;
+                        return Err("Cancelled".to_string());
                     }
                 }
             }
         }
-        if !ok {
-            return Err("Failed to download FFmpeg runtime.".to_string());
-        }
+
+        let Some((pkg_path, kind)) = downloaded_pkg else {
+            self.emit_media_engine_progress(task_id, "").await;
+            return Err(last_err);
+        };
+
+        self.emit_media_engine_progress(task_id, "Extracting FFmpeg...").await;
 
         #[cfg(target_os = "windows")]
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let ps = format!(
-                "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
-                 $z = [System.IO.Compression.ZipFile]::OpenRead('{}'); \
-                 foreach ($e in $z.Entries) {{ \
-                   if ($e.Name -in @('ffmpeg.exe','ffprobe.exe')) {{ \
-                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '{}' $e.Name), $true) \
-                   }} \
-                 }}; \
-                 $z.Dispose()",
-                zip_path.to_string_lossy().replace('\'', "''"),
-                bin_dir.to_string_lossy().replace('\'', "''")
-            );
+            let ps = if kind == "gz" {
+                format!(
+                    "$in = [System.IO.File]::OpenRead('{}'); \
+                     $gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress); \
+                     $out = [System.IO.File]::Create('{}'); \
+                     $gz.CopyTo($out); \
+                     $out.Dispose(); $gz.Dispose(); $in.Dispose()",
+                    pkg_path.to_string_lossy().replace('\'', "''"),
+                    dest_part.to_string_lossy().replace('\'', "''")
+                )
+            } else {
+                format!(
+                    "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+                     $z = [System.IO.Compression.ZipFile]::OpenRead('{}'); \
+                     foreach ($e in $z.Entries) {{ \
+                       if ($e.Name -in @('ffmpeg.exe','ffprobe.exe')) {{ \
+                         [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '{}' $e.Name), $true) \
+                       }} \
+                     }}; \
+                     $z.Dispose()",
+                    pkg_path.to_string_lossy().replace('\'', "''"),
+                    bin_dir.to_string_lossy().replace('\'', "''")
+                )
+            };
             let mut cmd = Command::new("powershell");
             cmd.args(["-NoProfile", "-Command", &ps]);
             cmd.creation_flags(CREATE_NO_WINDOW);
             let _ = cmd.output().await;
         }
-        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_file(&pkg_path);
 
-        if let Some(tid) = task_id {
-            if let Some(t) = self.tasks.write().await.get_mut(tid) {
-                t.error_message.clear();
+        if kind == "gz" {
+            if Self::is_valid_binary(&dest_part) {
+                if fs::rename(&dest_part, &dest_ffmpeg).is_err() {
+                    let _ = fs::remove_file(&dest_part);
+                    self.emit_media_engine_progress(task_id, "").await;
+                    return Err("Media engine is busy in an active download. Pause active videos and click Repair again.".to_string());
+                }
+            } else {
+                let _ = fs::remove_file(&dest_part);
             }
-            self.emit_tasks().await;
         }
+
+        self.emit_media_engine_progress(task_id, "").await;
         if Self::is_valid_binary(&dest_ffmpeg) {
             Ok(dest_ffmpeg)
         } else {
@@ -2320,7 +2654,11 @@ impl DownloadManager {
         }
     }
 
-    pub async fn ensure_ffmpeg(&self, task_id: Option<&str>) -> Option<PathBuf> {
+    pub async fn ensure_ffmpeg(
+        &self,
+        task_id: Option<&str>,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Option<PathBuf> {
         if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
             return Some(p);
         }
@@ -2328,12 +2666,30 @@ impl DownloadManager {
         if let Some(p) = Self::find_existing_binary("ffmpeg.exe") {
             return Some(p);
         }
-        self.download_ffmpeg_to_bin(task_id).await.ok()
+        self.download_ffmpeg_to_bin(task_id, "Installing FFmpeg", stop_flag)
+            .await
+            .ok()
     }
 
     pub async fn repair_media_engine(&self, task_id: Option<&str>) -> Result<String, String> {
-        self.force_reinstall_yt_dlp(task_id).await?;
-        self.force_reinstall_ffmpeg(task_id).await?;
+        if TOOL_INSTALL_LOCK.try_lock().is_err() {
+            self.emit_media_engine_progress(task_id, "Waiting for active media engine setup to finish...").await;
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let yt_dest = bin_dir.join("yt-dlp.exe");
+        let ff_dest = bin_dir.join("ffmpeg.exe");
+
+        if !Self::is_recently_installed(&yt_dest, 60) {
+            self.download_yt_dlp_to_bin(task_id, "Repairing yt-dlp.exe", None).await?;
+        }
+        if !Self::is_recently_installed(&ff_dest, 60) {
+            self.download_ffmpeg_to_bin(task_id, "Repairing FFmpeg", None).await?;
+        }
+        self.emit_media_engine_progress(task_id, "").await;
         Ok("Media engine repaired (yt-dlp & FFmpeg ready).".to_string())
     }
 }
@@ -2412,5 +2768,54 @@ mod tests {
             MEDIA_ENGINE_MISSING_MSG,
             "Media engine is missing or blocked by antivirus. Click Repair."
         );
+    }
+
+    #[test]
+    fn test_is_recently_installed() {
+        let missing = Path::new("nonexistent_falcondm_bin_12345.exe");
+        assert!(!DownloadManager::is_recently_installed(missing, 60));
+
+        let tmp = std::env::temp_dir().join("falcondm_test_recent_bin.exe");
+        let data = vec![0u8; 120_000];
+        fs::write(&tmp, &data).unwrap();
+        assert!(DownloadManager::is_recently_installed(&tmp, 60));
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_match_site_rule_and_speed_limit() {
+        let rules = vec![
+            SiteRule {
+                domain_pattern: "*.github.com".to_string(),
+                connections: Some(4),
+                user_agent: None,
+                proxy_url: None,
+                referer: None,
+            },
+            SiteRule {
+                domain_pattern: "cdn.example.org".to_string(),
+                connections: Some(2),
+                user_agent: Some("CustomUA/1.0".to_string()),
+                proxy_url: None,
+                referer: None,
+            },
+        ];
+        assert_eq!(
+            DownloadManager::match_site_rule(&rules, "https://objects.github.com/file.zip")
+                .and_then(|r| r.connections),
+            Some(4)
+        );
+        assert_eq!(
+            DownloadManager::match_site_rule(&rules, "https://cdn.example.org/a.bin")
+                .and_then(|r| r.user_agent.as_deref()),
+            Some("CustomUA/1.0")
+        );
+        assert!(DownloadManager::match_site_rule(&rules, "https://other.net/x.zip").is_none());
+
+        assert_eq!(DownloadManager::effective_speed_limit_kbps(0, 0), 0);
+        assert_eq!(DownloadManager::effective_speed_limit_kbps(2048, 0), 2048);
+        assert_eq!(DownloadManager::effective_speed_limit_kbps(0, 500), 500);
+        assert_eq!(DownloadManager::effective_speed_limit_kbps(2048, 500), 500);
+        assert_eq!(DownloadManager::effective_speed_limit_kbps(500, 2048), 500);
     }
 }

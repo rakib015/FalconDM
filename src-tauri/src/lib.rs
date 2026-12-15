@@ -34,7 +34,7 @@ pub(crate) fn open_main_window(handle: &AppHandle) {
         "main",
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title("FalconDM v3.0.6")
+    .title("FalconDM v3.1.0")
     .inner_size(1180.0, 740.0)
     .min_inner_size(960.0, 620.0)
     .decorations(false)
@@ -156,6 +156,28 @@ async fn repair_media_engine(
     task_id: Option<String>,
 ) -> Result<String, String> {
     mgr.repair_media_engine(task_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn set_task_speed_limit(
+    mgr: State<'_, DownloadManager>,
+    task_id: String,
+    limit_kbps: u64,
+) -> Result<(), String> {
+    mgr.set_task_speed_limit(&task_id, limit_kbps).await;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_local_ip() -> String {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    "127.0.0.1".to_string()
 }
 
 #[tauri::command]
@@ -380,7 +402,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.0.6 — Spatial Glass")
+                .tooltip("FalconDM v3.1.0 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => open_main_window(app),
                     "resume_all" => {
@@ -445,6 +467,8 @@ pub fn run() {
             compute_hashes,
             probe_media,
             repair_media_engine,
+            set_task_speed_limit,
+            get_local_ip,
             extract_batch_urls,
             open_file,
             open_folder,
@@ -458,7 +482,7 @@ pub fn run() {
             window_close,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building FalconDM v3.0.6")
+        .expect("error while building FalconDM v3.1.0")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) {

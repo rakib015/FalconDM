@@ -30,7 +30,16 @@ export interface DownloadTask {
   sha256: string;
   md5: string;
   segments: Segment[];
+  speed_limit_kbps?: number;
   created_at: number;
+}
+
+export interface SiteRule {
+  domain_pattern: string;
+  connections?: number | null;
+  user_agent?: string | null;
+  proxy_url?: string | null;
+  referer?: string | null;
 }
 
 export interface AppSettings {
@@ -53,6 +62,9 @@ export interface AppSettings {
   schedule_start_time: string;
   schedule_stop_time: string;
   proxy_url: string;
+  speed_in_bits?: boolean;
+  lan_remote_enabled?: boolean;
+  site_rules?: SiteRule[];
 }
 
 export interface UpdateInfo {

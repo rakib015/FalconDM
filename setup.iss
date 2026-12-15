@@ -1,5 +1,5 @@
 #define MyAppName "FalconDM"
-#define MyAppVersion "3.0.6"
+#define MyAppVersion "3.1.0"
 #define MyAppPublisher "FalconDM Community"
 #define MyAppURL "https://github.com/rakib015/FalconDM"
 #define MyAppExeName "FalconDM.exe"
@@ -37,6 +37,7 @@ Name: "browserintegration"; Description: "Register browser integration (Chrome, 
 Source: "src-tauri\target\release\falcondm.exe"; DestDir: "{app}"; DestName: "FalconDM.exe"; Flags: ignoreversion
 Source: "src-tauri\target\release\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "bin\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "bin\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "browser_extension\*"; DestDir: "{app}\browser_extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "install_extension.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "install_extension.ps1"; DestDir: "{app}"; Flags: ignoreversion

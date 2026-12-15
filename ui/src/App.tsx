@@ -22,8 +22,11 @@ import {
   Layers,
   Zap,
   Wrench,
+  BarChart3,
+  Globe,
+  Upload,
 } from "lucide-react";
-import type { AppSettings, DownloadTask, MediaProbeResult, UpdateInfo } from "./types";
+import type { AppSettings, DownloadTask, MediaProbeResult, SiteRule, UpdateInfo } from "./types";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -37,8 +40,13 @@ function formatBytes(bytes: number): string {
   return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function formatSpeed(bps: number): string {
-  if (!bps || bps <= 0) return "0 KB/s";
+function formatSpeed(bps: number, inBits = false): string {
+  if (!bps || bps <= 0) return inBits ? "0 Kbps" : "0 KB/s";
+  if (inBits) {
+    const bits = bps * 8;
+    if (bits >= 1_000_000) return `${(bits / 1_000_000).toFixed(1)} Mbps`;
+    return `${(bits / 1_000).toFixed(0)} Kbps`;
+  }
   if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
   return `${(bps / 1024).toFixed(0)} KB/s`;
 }
@@ -96,6 +104,14 @@ export default function App() {
   const [mediaProbing, setMediaProbing] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [localIp, setLocalIp] = useState("127.0.0.1");
+  const [ruleDomain, setRuleDomain] = useState("");
+  const [ruleConns, setRuleConns] = useState("0");
+  const [ruleProxy, setRuleProxy] = useState("");
+  const [showImportJson, setShowImportJson] = useState(false);
+  const [importJsonText, setImportJsonText] = useState("");
+  const [backupNotice, setBackupNotice] = useState("");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [expectedHash, setExpectedHash] = useState("");
   const [convertStatus, setConvertStatus] = useState("");
@@ -106,6 +122,7 @@ export default function App() {
   const [confirmDeleteFile, setConfirmDeleteFile] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
   const [repairingEngine, setRepairingEngine] = useState(false);
+  const [repairProgressText, setRepairProgressText] = useState("");
   const [repairStatus, setRepairStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -127,6 +144,7 @@ export default function App() {
         setShowAdd(false);
         setShowMedia(false);
         setShowSettings(false);
+        setShowStats(false);
         setUpdateInfo(null);
         setEditingUrl(false);
         setConfirmDeleteFile(false);
@@ -323,12 +341,16 @@ export default function App() {
         openIncomingPrompt(ev.payload);
       }
     );
+    const unlistenRepair = listen<{ message?: string }>("media-repair-progress", (ev) => {
+      setRepairProgressText(ev.payload?.message || "");
+    });
 
     return () => {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
       unlisten.then((fn) => fn());
       unlistenIncoming.then((fn) => fn());
+      unlistenRepair.then((fn) => fn());
     };
   }, []);
 
@@ -391,6 +413,42 @@ export default function App() {
     () => tasks.filter((t) => t.status === "Downloading").reduce((acc, t) => acc + t.speed_bps, 0),
     [tasks]
   );
+
+  const speedBits = Boolean(settings?.speed_in_bits);
+
+  const statsSummary = useMemo(() => {
+    let totalBytes = 0;
+    let completed = 0;
+    let failed = 0;
+    const byCat: Record<string, { count: number; bytes: number }> = {};
+    const byHost: Record<string, { count: number; bytes: number }> = {};
+    for (const t of tasks) {
+      const b = t.file_size > 0 ? t.file_size : t.downloaded_bytes;
+      if (t.status === "Completed") {
+        completed++;
+        totalBytes += b;
+      } else if (t.status === "Error") {
+        failed++;
+      }
+      if (!byCat[t.category]) byCat[t.category] = { count: 0, bytes: 0 };
+      byCat[t.category].count++;
+      if (t.status === "Completed") byCat[t.category].bytes += b;
+
+      try {
+        const host = new URL(t.original_url || t.url).hostname.replace(/^www\./, "") || "local";
+        if (!byHost[host]) byHost[host] = { count: 0, bytes: 0 };
+        byHost[host].count++;
+        if (t.status === "Completed") byHost[host].bytes += b;
+      } catch {
+        // ignore invalid URL
+      }
+    }
+    const finishedTotal = completed + failed;
+    const reliability = finishedTotal > 0 ? Math.round((completed / finishedTotal) * 100) : 100;
+    const categories = Object.entries(byCat).sort((a, b) => b[1].bytes - a[1].bytes || b[1].count - a[1].count);
+    const hosts = Object.entries(byHost).sort((a, b) => b[1].count - a[1].count || b[1].bytes - a[1].bytes).slice(0, 6);
+    return { totalBytes, completed, failed, reliability, categories, hosts };
+  }, [tasks]);
 
   useEffect(() => {
     setSpeedHistory((prev) => [...prev.slice(-23), totalSpeed]);
@@ -463,6 +521,7 @@ export default function App() {
     if (repairingEngine) return;
     setRepairingEngine(true);
     setRepairStatus(null);
+    setRepairProgressText("Starting media engine repair...");
     try {
       const msg = await invoke<string>("repair_media_engine", { taskId: taskId || null });
       setRepairStatus({ ok: true, text: msg });
@@ -473,6 +532,7 @@ export default function App() {
       setRepairStatus({ ok: false, text: String(e) });
     } finally {
       setRepairingEngine(false);
+      setRepairProgressText("");
     }
   };
 
@@ -636,7 +696,7 @@ export default function App() {
               <div className="popup-stat">
                 <span className="popup-stat-label">Speed</span>
                 <span className="popup-stat-val" style={{ color: pt.status === "Completed" ? "#10b981" : "var(--accent)" }}>
-                  {pt.status === "Completed" ? "Done" : formatSpeed(pt.speed_bps)}
+                  {pt.status === "Completed" ? "Done" : formatSpeed(pt.speed_bps, speedBits)}
                 </span>
               </div>
               <div className="popup-stat">
@@ -763,7 +823,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.0.6 Spatial Glass</span>
+          <span className="ver-pill">v3.1.0 Spatial Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -872,10 +932,10 @@ export default function App() {
               <span>● LIVE THROUGHPUT</span>
               <span>{counts.Downloading} Active</span>
             </div>
-            <div style={{ fontSize: 20, fontWeight: 800, color: "var(--accent)" }}>{formatSpeed(totalSpeed)}</div>
+            <div style={{ fontSize: 20, fontWeight: 800, color: "var(--accent)" }}>{formatSpeed(totalSpeed, speedBits)}</div>
             <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
               {settings && settings.speed_limit_kbps > 0
-                ? `Speed Cap: ${formatSpeed(settings.speed_limit_kbps * 1024)}`
+                ? `Speed Cap: ${formatSpeed(settings.speed_limit_kbps * 1024, speedBits)}`
                 : "Rust Zero-Copy Engine"}
             </div>
             {settings && (
@@ -923,10 +983,20 @@ export default function App() {
               <button className="btn" onClick={() => setShowMedia(true)}>
                 <Film size={13} /> Grab Video
               </button>
+              <button className="btn" onClick={() => setShowStats(true)} title="Download Statistics">
+                <BarChart3 size={13} />
+              </button>
               <button className="btn" onClick={handleManualUpdateCheck} title="Check for Updates">
                 <RefreshCw size={13} />
               </button>
-              <button className="btn" onClick={() => setShowSettings(true)} title="Settings">
+              <button
+                className="btn"
+                onClick={() => {
+                  invoke<string>("get_local_ip").then(setLocalIp).catch(() => {});
+                  setShowSettings(true);
+                }}
+                title="Settings"
+              >
                 <SettingsIcon size={13} />
               </button>
             </div>
@@ -935,7 +1005,7 @@ export default function App() {
               <Search size={13} color="var(--text-secondary)" />
               <input
                 ref={searchInputRef}
-                placeholder="Search downloads or URL (Ctrl+F)..."
+                placeholder="Search downloads (Ctrl+F)..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -954,11 +1024,11 @@ export default function App() {
               <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 8 }}>
                 <div>
                   <div style={{ fontSize: 18, fontWeight: 800, color: "var(--accent)", lineHeight: 1.1 }}>
-                    {formatSpeed(totalSpeed)}
+                    {formatSpeed(totalSpeed, speedBits)}
                   </div>
                   <div style={{ fontSize: 10, color: "var(--text-secondary)", marginTop: 2 }}>
                     {settings && settings.speed_limit_kbps > 0
-                      ? `Cap ${formatSpeed(settings.speed_limit_kbps * 1024)}`
+                      ? `Cap ${formatSpeed(settings.speed_limit_kbps * 1024, speedBits)}`
                       : "Max Turbo • Auto 32x"}
                   </div>
                 </div>
@@ -1002,7 +1072,7 @@ export default function App() {
                 </div>
               </div>
               <div style={{ fontSize: 10, color: "var(--text-secondary)" }}>
-                Self-healing yt-dlp + FFmpeg ready
+                Bundled yt-dlp + FFmpeg ready
               </div>
             </div>
 
@@ -1018,8 +1088,11 @@ export default function App() {
                   const u = quickUrl.trim();
                   if (!u) return;
                   await invoke("add_download", {
-                    rawUrl: u,
+                    url: u,
+                    filename: null,
+                    saveDir: null,
                     connections: settings?.default_threads || 16,
+                    formatId: null,
                   }).catch(() => {});
                   setQuickUrl("");
                 }}
@@ -1090,13 +1163,13 @@ export default function App() {
 
                       <div className="dl-meta">
                         {task.status === "Downloading" && (
-                          task.error_message && (task.error_message.startsWith("Retrying") || task.error_message.startsWith("Installing")) ? (
+                          task.error_message && /^(Retrying|Installing|Repairing|Extracting|Downloading|Waiting)/.test(task.error_message) ? (
                             <span style={{ color: "#f59e0b", fontWeight: 600 }}>{task.error_message}</span>
                           ) : task.progress_pct === 0 && task.downloaded_bytes === 0 && task.file_size === 0 ? (
                             <span style={{ color: "var(--accent)", fontWeight: 600 }}>Connecting...</span>
                           ) : (
                             <>
-                              <span style={{ color: "#10b981", fontWeight: 700 }}>{formatSpeed(task.speed_bps)}</span>
+                              <span style={{ color: "#10b981", fontWeight: 700 }}>{formatSpeed(task.speed_bps, speedBits)}</span>
                               <span>
                                 {task.file_size > 0
                                   ? `${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.file_size)} (${task.progress_pct.toFixed(0)}%)`
@@ -1133,9 +1206,21 @@ export default function App() {
                               <Pause size={12} />
                             </button>
                           ) : (
-                            <button className="icon-mini" title="Resume" onClick={() => invoke("resume_task", { taskId: task.task_id })}>
-                              <Play size={12} />
-                            </button>
+                            <>
+                              <button className="icon-mini" title={isErr ? "Retry" : "Resume"} onClick={() => invoke("resume_task", { taskId: task.task_id })}>
+                                <Play size={12} />
+                              </button>
+                              {isErr && isMediaEngineError(task.error_message) && (
+                                <button
+                                  className="icon-mini"
+                                  title="Repair media engine & retry"
+                                  disabled={repairingEngine}
+                                  onClick={() => handleRepairMediaEngine(task.task_id)}
+                                >
+                                  <Wrench size={12} />
+                                </button>
+                              )}
+                            </>
                           )}
                           <button className="icon-mini" title="Open Folder" onClick={() => invoke("open_folder", { path: task.save_path })}>
                             <FolderOpen size={12} />
@@ -1257,11 +1342,39 @@ export default function App() {
                 <button
                   className="btn"
                   style={{ flex: 1, justifyContent: "center", color: "#ef4444" }}
+                  title="Move file safely to Recycle Bin"
                   onClick={() => setConfirmDeleteFile(true)}
                 >
-                  <Trash2 size={12} /> Delete + File
+                  <Trash2 size={12} /> Delete → Bin
                 </button>
               )}
+            </div>
+            <div className="dl-card" style={{ cursor: "default", gap: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, fontWeight: 700 }}>
+                <span>Per-Task Speed Limit</span>
+                <span style={{ color: "var(--accent)" }}>
+                  {(selectedTask.speed_limit_kbps || 0) > 0
+                    ? formatSpeed((selectedTask.speed_limit_kbps || 0) * 1024, speedBits)
+                    : "Auto"}
+                </span>
+              </div>
+              <div className="seg-pills">
+                {[
+                  { label: "Auto", val: 0 },
+                  { label: "500 KB/s", val: 500 },
+                  { label: "2 MB/s", val: 2048 },
+                  { label: "5 MB/s", val: 5120 },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    className={`seg-pill-btn ${(selectedTask.speed_limit_kbps || 0) === opt.val ? "active" : ""}`}
+                    onClick={() => invoke("set_task_speed_limit", { taskId: selectedTask.task_id, limitKbps: opt.val }).catch(() => {})}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
             {editingUrl ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -1385,7 +1498,7 @@ export default function App() {
         <div className="mini-widget" style={{ right: selectedTask ? 328 : 18 }}>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, fontWeight: 700 }}>
             <span>⚡ Active: {counts.Downloading}</span>
-            <span style={{ color: "#10b981" }}>{formatSpeed(totalSpeed)}</span>
+            <span style={{ color: "#10b981" }}>{formatSpeed(totalSpeed, speedBits)}</span>
           </div>
           <div style={{ height: 5, borderRadius: 99, background: "rgba(148,163,184,0.2)", overflow: "hidden" }}>
             <div
@@ -1568,7 +1681,7 @@ export default function App() {
                 <div className="popup-stat">
                   <span className="popup-stat-label">Speed</span>
                   <span className="popup-stat-val" style={{ color: isDone ? "#10b981" : "var(--accent)" }}>
-                    {isDone ? "Done" : formatSpeed(pt.speed_bps)}
+                    {isDone ? "Done" : formatSpeed(pt.speed_bps, speedBits)}
                   </span>
                 </div>
                 <div className="popup-stat">
@@ -1729,7 +1842,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.0.6 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.1.0 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>
@@ -1866,7 +1979,7 @@ export default function App() {
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
                 <span>Bandwidth Speed Limit (KB/s, 0 = Unlimited):</span>
                 <span style={{ color: "var(--accent)", fontWeight: 600 }}>
-                  {settings.speed_limit_kbps > 0 ? formatSpeed(settings.speed_limit_kbps * 1024) : "Unlimited"}
+                  {settings.speed_limit_kbps > 0 ? formatSpeed(settings.speed_limit_kbps * 1024, speedBits) : "Unlimited"}
                 </span>
               </div>
               <div className="seg-pills">
@@ -1888,6 +2001,175 @@ export default function App() {
                 ))}
               </div>
             </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.speed_in_bits)}
+                onChange={(e) => setSettings({ ...settings, speed_in_bits: e.target.checked })}
+              />
+              Display speeds in bits (Mbps / Kbps)
+            </label>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.lan_remote_enabled)}
+                  onChange={(e) => setSettings({ ...settings, lan_remote_enabled: e.target.checked })}
+                />
+                <Globe size={13} /> Enable Phone / LAN Web Remote Control
+              </label>
+              <div style={{ fontSize: 11, color: "var(--text-secondary)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span>URL: <code>{`http://${settings.lan_remote_enabled ? localIp : "127.0.0.1"}:9666/remote`}</code> (restart to toggle LAN bind)</span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 10.5 }}
+                  onClick={() => navigator.clipboard.writeText(`http://${settings.lan_remote_enabled ? localIp : "127.0.0.1"}:9666/remote`)}
+                >
+                  <Copy size={11} /> Copy
+                </button>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
+              <div style={{ fontSize: 12, fontWeight: 700 }}>Per-Site Rules (Domain Limits, Proxy &amp; UA)</div>
+              {(settings.site_rules || []).map((r, i) => (
+                <div key={`${r.domain_pattern}-${i}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5, background: "var(--card-bg)", padding: "4px 8px", borderRadius: 8 }}>
+                  <span>
+                    <strong>{r.domain_pattern}</strong>
+                    {r.connections ? ` • ${r.connections}x` : ""}
+                    {r.proxy_url ? ` • Proxy` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-mini"
+                    onClick={() => {
+                      const next = (settings.site_rules || []).filter((_, idx) => idx !== i);
+                      setSettings({ ...settings, site_rules: next });
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ flex: 2, fontSize: 11.5, padding: "5px 8px" }}
+                  placeholder="Domain (e.g. *.github.com)"
+                  value={ruleDomain}
+                  onChange={(e) => setRuleDomain(e.target.value)}
+                />
+                <select
+                  className="input"
+                  style={{ flex: 1, fontSize: 11.5, padding: "5px 6px" }}
+                  value={ruleConns}
+                  onChange={(e) => setRuleConns(e.target.value)}
+                >
+                  <option value="0">Auto x</option>
+                  <option value="1">1x</option>
+                  <option value="2">2x</option>
+                  <option value="4">4x</option>
+                  <option value="8">8x</option>
+                  <option value="16">16x</option>
+                </select>
+                <input
+                  className="input"
+                  style={{ flex: 1.5, fontSize: 11.5, padding: "5px 8px" }}
+                  placeholder="Proxy (optional)"
+                  value={ruleProxy}
+                  onChange={(e) => setRuleProxy(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: "5px 9px", fontSize: 11 }}
+                  onClick={() => {
+                    const dom = ruleDomain.trim();
+                    if (!dom) return;
+                    const c = parseInt(ruleConns, 10);
+                    const newRule: SiteRule = {
+                      domain_pattern: dom,
+                      connections: c > 0 ? c : null,
+                      proxy_url: ruleProxy.trim() || null,
+                    };
+                    setSettings({ ...settings, site_rules: [...(settings.site_rules || []), newRule] });
+                    setRuleDomain("");
+                    setRuleConns("0");
+                    setRuleProxy("");
+                  }}
+                >
+                  + Add Rule
+                </button>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, fontWeight: 700 }}>Backup &amp; Portability</span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "4px 9px", fontSize: 11 }}
+                    onClick={() => {
+                      navigator.clipboard.writeText(JSON.stringify(settings, null, 2));
+                      setBackupNotice("Settings JSON copied to clipboard.");
+                    }}
+                  >
+                    <Copy size={11} /> Export Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "4px 9px", fontSize: 11 }}
+                    onClick={() => setShowImportJson((v) => !v)}
+                  >
+                    <Upload size={11} /> Import Settings
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "4px 9px", fontSize: 11 }}
+                    onClick={() => {
+                      const urls = tasks.map((t) => t.original_url || t.url).filter(Boolean).join("\n");
+                      navigator.clipboard.writeText(urls);
+                      setBackupNotice(`Copied ${tasks.length} URLs to clipboard.`);
+                    }}
+                  >
+                    <Download size={11} /> Backup Links
+                  </button>
+                </div>
+              </div>
+              {showImportJson && (
+                <div style={{ display: "flex", gap: 6 }}>
+                  <textarea
+                    className="input"
+                    rows={3}
+                    style={{ fontSize: 11 }}
+                    placeholder="Paste exported FalconDM settings JSON..."
+                    value={importJsonText}
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      try {
+                        const parsed = JSON.parse(importJsonText);
+                        setSettings({ ...settings, ...parsed });
+                        setShowImportJson(false);
+                        setImportJsonText("");
+                        setBackupNotice("Imported! Click Save Preferences to apply.");
+                      } catch {
+                        setBackupNotice("Invalid JSON format.");
+                      }
+                    }}
+                  >
+                    Apply
+                  </button>
+                </div>
+              )}
+              {backupNotice && <div style={{ fontSize: 11, color: "#10b981" }}>{backupNotice}</div>}
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <span style={{ fontSize: 12 }}>Media Engine (<code>yt-dlp</code> &amp; <code>FFmpeg</code>):</span>
@@ -1900,6 +2182,11 @@ export default function App() {
                   <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair media engine"}
                 </button>
               </div>
+              {repairingEngine && repairProgressText && (
+                <div style={{ fontSize: 11, color: "var(--accent)", fontWeight: 600 }}>
+                  {repairProgressText}
+                </div>
+              )}
               {repairStatus && (
                 <div style={{ fontSize: 11, color: repairStatus.ok ? "#10b981" : "#f87171" }}>
                   {repairStatus.text}
@@ -1918,6 +2205,68 @@ export default function App() {
                 Save Preferences
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Download Statistics Modal */}
+      {showStats && (
+        <div className="modal-backdrop" onClick={() => setShowStats(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>Download Statistics</span>
+              <button className="icon-mini" onClick={() => setShowStats(false)}><X size={13} /></button>
+            </div>
+            <div className="popup-stats-grid">
+              <div className="popup-stat">
+                <span className="popup-stat-label">Total Volume</span>
+                <span className="popup-stat-val">{formatBytes(statsSummary.totalBytes)}</span>
+              </div>
+              <div className="popup-stat">
+                <span className="popup-stat-label">Completed</span>
+                <span className="popup-stat-val" style={{ color: "#10b981" }}>{statsSummary.completed}</span>
+              </div>
+              <div className="popup-stat">
+                <span className="popup-stat-label">Failed</span>
+                <span className="popup-stat-val" style={{ color: statsSummary.failed > 0 ? "#ef4444" : "var(--text-primary)" }}>{statsSummary.failed}</span>
+              </div>
+              <div className="popup-stat">
+                <span className="popup-stat-label">Reliability</span>
+                <span className="popup-stat-val" style={{ color: "var(--accent)" }}>{statsSummary.reliability}%</span>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>BY CATEGORY</div>
+              {statsSummary.categories.length === 0 ? (
+                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>No download history yet.</div>
+              ) : (
+                statsSummary.categories.map(([cat, info]) => {
+                  const pct = statsSummary.totalBytes > 0 ? Math.min(100, (info.bytes / statsSummary.totalBytes) * 100) : 0;
+                  return (
+                    <div key={cat} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5 }}>
+                        <span>{cat} ({info.count})</span>
+                        <span>{formatBytes(info.bytes)}</span>
+                      </div>
+                      <div style={{ height: 5, borderRadius: 99, background: "var(--pill-bg)", overflow: "hidden" }}>
+                        <div style={{ width: `${pct}%`, height: "100%", background: "linear-gradient(90deg,#2563eb,#38bdf8)" }} />
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {statsSummary.hosts.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>TOP DOMAINS</div>
+                {statsSummary.hosts.map(([host, info]) => (
+                  <div key={host} style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, padding: "4px 8px", borderRadius: 8, background: "var(--pill-bg)" }}>
+                    <span>{host}</span>
+                    <span>{info.count} files • {formatBytes(info.bytes)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -49,6 +49,7 @@ if (browserAPI.tabs && browserAPI.tabs.query) {
       currentTabId = tab.id;
       currentTabUrl = tab.url || "";
       document.getElementById("tabTitle").textContent = tab.title || currentTabUrl;
+      syncPauseSiteButton();
       fetchTabMedia();
     }
   });
@@ -196,6 +197,56 @@ chkAuto.addEventListener("change", () => {
     browserAPI.runtime.sendMessage({ action: "setAutoIntercept", enabled: isEnabled });
   }
 });
+
+function getCurrentHost() {
+  try {
+    const u = new URL(currentTabUrl);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.hostname.toLowerCase();
+  } catch (e) {}
+  return "";
+}
+
+function updatePauseSiteUI(paused, host) {
+  const btn = document.getElementById("btnPauseSite");
+  if (!btn) return;
+  if (!host) {
+    btn.style.display = "none";
+    return;
+  }
+  btn.style.display = "block";
+  if (paused) {
+    btn.textContent = "▶ Resume interception on " + host;
+    btn.style.color = "#f59e0b";
+    btn.style.borderColor = "rgba(245,158,11,0.5)";
+  } else {
+    btn.textContent = "⏸ Pause interception on " + host;
+    btn.style.color = "#cbd5e1";
+    btn.style.borderColor = "#334155";
+  }
+}
+
+function syncPauseSiteButton() {
+  const host = getCurrentHost();
+  if (!host || !browserAPI.runtime || !browserAPI.runtime.sendMessage) {
+    updatePauseSiteUI(false, "");
+    return;
+  }
+  browserAPI.runtime.sendMessage({ action: "getPausedHosts" }, (res) => {
+    const list = (res && Array.isArray(res.pausedHosts)) ? res.pausedHosts : [];
+    updatePauseSiteUI(list.includes(host), host);
+  });
+}
+
+const btnPauseSite = document.getElementById("btnPauseSite");
+if (btnPauseSite) {
+  btnPauseSite.addEventListener("click", () => {
+    const host = getCurrentHost();
+    if (!host || !browserAPI.runtime || !browserAPI.runtime.sendMessage) return;
+    browserAPI.runtime.sendMessage({ action: "togglePauseHost", host }, (res) => {
+      updatePauseSiteUI(Boolean(res && res.paused), host);
+    });
+  });
+}
 
 // 5. Quick action buttons
 document.getElementById("btnWebRemote").addEventListener("click", () => {

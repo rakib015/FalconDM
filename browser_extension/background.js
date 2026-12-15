@@ -14,11 +14,13 @@ const INTERCEPT_EXTENSIONS = [
 ];
 
 let autoInterceptEnabled = true;
+let pausedHosts = new Set();
 
-// Load user auto-intercept setting
+// Load user auto-intercept setting & paused sites
 if (browserAPI.storage && browserAPI.storage.local) {
-  browserAPI.storage.local.get({ autoIntercept: true }, (items) => {
+  browserAPI.storage.local.get({ autoIntercept: true, pausedHosts: [] }, (items) => {
     autoInterceptEnabled = items.autoIntercept !== false;
+    pausedHosts = new Set(Array.isArray(items.pausedHosts) ? items.pausedHosts : []);
   });
 }
 
@@ -69,6 +71,16 @@ if (browserAPI.contextMenus && browserAPI.contextMenus.onClicked) {
 // IDM-Grade Automatic Download Interception for any browser (onCreated + onDeterminingFilename)
 const interceptedDownloadIds = new Set();
 
+function isHostPaused(rawUrl) {
+  if (!rawUrl || pausedHosts.size === 0) return false;
+  try {
+    const h = new URL(rawUrl).hostname.toLowerCase();
+    return pausedHosts.has(h);
+  } catch (e) {
+    return false;
+  }
+}
+
 function handleDownloadIntercept(downloadItem) {
   if (!autoInterceptEnabled) return false;
   if (!downloadItem || !downloadItem.id) return false;
@@ -76,6 +88,7 @@ function handleDownloadIntercept(downloadItem) {
 
   const url = downloadItem.finalUrl || downloadItem.url;
   if (!url || typeof url !== "string") return false;
+  if (isHostPaused(url) || isHostPaused(downloadItem.referrer)) return false;
 
   const lowerUrl = url.toLowerCase();
   if (lowerUrl.startsWith("data:") || lowerUrl.startsWith("blob:") ||
@@ -296,6 +309,16 @@ if (browserAPI.runtime && browserAPI.runtime.onMessage) {
       sendResponse({ status: "ok", autoIntercept: autoInterceptEnabled });
     } else if (request.action === "getAutoIntercept") {
       sendResponse({ autoIntercept: autoInterceptEnabled });
+    } else if (request.action === "getPausedHosts") {
+      sendResponse({ pausedHosts: Array.from(pausedHosts) });
+    } else if (request.action === "togglePauseHost" && request.host) {
+      const h = String(request.host).toLowerCase();
+      if (pausedHosts.has(h)) pausedHosts.delete(h);
+      else pausedHosts.add(h);
+      if (browserAPI.storage && browserAPI.storage.local) {
+        browserAPI.storage.local.set({ pausedHosts: Array.from(pausedHosts) });
+      }
+      sendResponse({ paused: pausedHosts.has(h), pausedHosts: Array.from(pausedHosts) });
     }
     return true;
   });

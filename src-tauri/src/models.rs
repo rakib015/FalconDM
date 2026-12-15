@@ -48,6 +48,19 @@ impl Segment {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SiteRule {
+    pub domain_pattern: String,
+    #[serde(default)]
+    pub connections: Option<usize>,
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub referer: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
     pub task_id: String,
@@ -73,6 +86,8 @@ pub struct DownloadTask {
     pub segments: Vec<Segment>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub speed_limit_kbps: u64,
     pub created_at: u64,
 }
 
@@ -118,6 +133,12 @@ pub struct AppSettings {
     pub schedule_stop_time: String,
     #[serde(default)]
     pub proxy_url: String,
+    #[serde(default)]
+    pub speed_in_bits: bool,
+    #[serde(default)]
+    pub lan_remote_enabled: bool,
+    #[serde(default)]
+    pub site_rules: Vec<SiteRule>,
 }
 
 impl Default for AppSettings {
@@ -145,6 +166,9 @@ impl Default for AppSettings {
             schedule_start_time: "01:00".to_string(),
             schedule_stop_time: "07:00".to_string(),
             proxy_url: String::new(),
+            speed_in_bits: false,
+            lan_remote_enabled: false,
+            site_rules: Vec::new(),
         }
     }
 }
