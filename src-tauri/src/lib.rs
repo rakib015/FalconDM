@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State, WindowEvent,
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
@@ -504,10 +504,11 @@ pub fn run() {
 
             // System Tray
             let open_i = MenuItem::with_id(app, "open", "Open FalconDM", true, None::<&str>)?;
+            let settings_i = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
             let resume_i = MenuItem::with_id(app, "resume_all", "Resume All", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause_all", "Pause All", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Exit FalconDM", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_i, &resume_i, &pause_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&open_i, &settings_i, &resume_i, &pause_i, &quit_i])?;
 
             let mgr_menu = mgr_setup.clone();
             let _tray = TrayIconBuilder::new()
@@ -516,6 +517,17 @@ pub fn run() {
                 .tooltip("FalconDM v3.2.0 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => open_main_window(app),
+                    "settings" => {
+                        let existed = app.get_webview_window("main").is_some();
+                        open_main_window(app);
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if !existed {
+                                tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+                            }
+                            let _ = h.emit_to("main", "open-settings", ());
+                        });
+                    }
                     "resume_all" => {
                         let m = mgr_menu.clone();
                         tauri::async_runtime::spawn(async move { m.resume_all().await; });

@@ -190,6 +190,12 @@ export default function App() {
     setCopiedCurl(false);
   }, [selectedId]);
 
+  const openSettings = () => {
+    invoke<string>("get_local_ip").then(setLocalIp).catch(() => {});
+    invoke<EngineStatus>("get_engine_status").then(setEngineStatus).catch(() => {});
+    setShowSettings(true);
+  };
+
   useEffect(() => {
     if (isPopupMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -203,6 +209,11 @@ export default function App() {
         setUpdateInfo(null);
         setEditingUrl(false);
         setConfirmDeleteFile(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        openSettings();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
@@ -438,6 +449,9 @@ export default function App() {
     const unlistenRepair = listen<{ message?: string }>("media-repair-progress", (ev) => {
       setRepairProgressText(ev.payload?.message || "");
     });
+    const unlistenOpenSettings = listen("open-settings", () => {
+      openSettings();
+    });
 
     return () => {
       window.removeEventListener("focus", handleVisibilityOrFocus);
@@ -445,6 +459,7 @@ export default function App() {
       unlisten.then((fn) => fn());
       unlistenIncoming.then((fn) => fn());
       unlistenRepair.then((fn) => fn());
+      unlistenOpenSettings.then((fn) => fn());
     };
   }, []);
 
@@ -1510,7 +1525,7 @@ export default function App() {
             </div>
             {settings && (
               <div
-                onClick={() => setShowSettings(true)}
+                onClick={openSettings}
                 title="Click to configure automation & limits"
                 style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6, cursor: "pointer" }}
               >
@@ -1523,6 +1538,18 @@ export default function App() {
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className={`sidebar-settings-btn ${showSettings ? "active" : ""}`}
+            onClick={openSettings}
+            title="Open FalconDM Settings (Ctrl+,)"
+          >
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <SettingsIcon size={14} /> Settings
+            </span>
+            <span style={{ fontSize: 10, color: "var(--text-secondary)" }}>Ctrl+,</span>
+          </button>
         </aside>
 
         {/* Main Content */}
@@ -1561,14 +1588,10 @@ export default function App() {
               </button>
               <button
                 className="btn"
-                onClick={() => {
-                  invoke<string>("get_local_ip").then(setLocalIp).catch(() => {});
-                  invoke<EngineStatus>("get_engine_status").then(setEngineStatus).catch(() => {});
-                  setShowSettings(true);
-                }}
-                title="Settings"
+                onClick={openSettings}
+                title="Settings (Ctrl+,)"
               >
-                <SettingsIcon size={13} />
+                <SettingsIcon size={13} /> Settings
               </button>
             </div>
 
