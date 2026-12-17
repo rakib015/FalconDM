@@ -8,6 +8,66 @@ export interface Segment {
   status: string;
 }
 
+export interface MediaOptions {
+  download_playlist: boolean;
+  playlist_items: string;
+  playlist_title: string;
+  subtitles_enabled: boolean;
+  subtitle_langs: string;
+  include_auto_subs: boolean;
+  embed_subtitles: boolean;
+  embed_thumbnail: boolean;
+  embed_metadata: boolean;
+  container: string;
+  audio_lang: string;
+  clip_start: string;
+  clip_end: string;
+}
+
+export interface PlaylistEntry {
+  index: number;
+  id: string;
+  title: string;
+  duration: string;
+  url: string;
+}
+
+export interface SubtitleTrack {
+  lang: string;
+  label: string;
+  auto: boolean;
+}
+
+export interface AudioTrack {
+  format_id: string;
+  lang: string;
+  label: string;
+  abr: number;
+}
+
+export interface TorrentFileEntry {
+  index: number;
+  path: string;
+  size: number;
+}
+
+export interface TorrentProbeResult {
+  name: string;
+  info_hash: string;
+  total_size: number;
+  files: TorrentFileEntry[];
+  trackers: string[];
+  is_multi_file: boolean;
+  torrent_path?: string | null;
+  error: string;
+}
+
+export interface EngineStatus {
+  yt_dlp: boolean;
+  ffmpeg: boolean;
+  aria2c: boolean;
+}
+
 export interface DownloadTask {
   task_id: string;
   url: string;
@@ -31,6 +91,12 @@ export interface DownloadTask {
   md5: string;
   segments: Segment[];
   speed_limit_kbps?: number;
+  media_options?: MediaOptions | null;
+  is_torrent?: boolean;
+  peers?: number;
+  seeders?: number;
+  upload_speed_bps?: number;
+  selected_files?: number[];
   created_at: number;
 }
 
@@ -65,6 +131,7 @@ export interface AppSettings {
   speed_in_bits?: boolean;
   lan_remote_enabled?: boolean;
   site_rules?: SiteRule[];
+  torrent_seed_ratio?: number;
 }
 
 export interface UpdateInfo {
@@ -93,4 +160,10 @@ export interface MediaProbeResult {
   thumbnail: string;
   formats: MediaFormat[];
   error: string;
+  is_playlist?: boolean;
+  playlist_title?: string;
+  playlist_count?: number;
+  entries?: PlaylistEntry[];
+  subtitles?: SubtitleTrack[];
+  audio_tracks?: AudioTrack[];
 }

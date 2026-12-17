@@ -1,8 +1,11 @@
 use crate::models::{
-    detect_category, is_media_site, sanitize_filename, AppSettings, DownloadTask, MediaFormat,
-    MediaProbeResult, Segment, SiteRule, TaskStatus,
+    detect_category, is_media_site, is_torrent_source, sanitize_filename, AppSettings, AudioTrack,
+    DownloadTask, EngineStatus, MediaFormat, MediaOptions, MediaProbeResult, PlaylistEntry, Segment,
+    SiteRule, SubtitleTrack, TaskStatus, TorrentProbeResult,
 };
 use crate::resolvers::resolve_url;
+use crate::torrent::{format_select_file_arg, parse_magnet_uri, parse_torrent_bytes, Aria2Daemon};
+use base64::{engine::general_purpose, Engine as _};
 use futures_util::StreamExt;
 use md5::{Digest as Md5Digest, Md5};
 use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
@@ -41,6 +44,9 @@ pub struct DownloadManager {
     pub rate_window_start_ms: Arc<AtomicU64>,
     pub rate_window_bytes: Arc<AtomicU64>,
     pub task_speed_limits: Arc<RwLock<HashMap<String, Arc<AtomicU64>>>>,
+    pub aria2_daemon: Arc<tokio::sync::Mutex<Option<Aria2Daemon>>>,
+    pub active_torrents: Arc<AtomicU64>,
+    pub local_rpc_client: reqwest::Client,
 }
 
 impl DownloadManager {
@@ -85,6 +91,12 @@ impl DownloadManager {
             .build()
             .unwrap_or_else(|_| client.clone());
 
+        let local_rpc_client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
         let initial_speed_limit = settings.speed_limit_kbps;
         Self {
             tasks: Arc::new(RwLock::new(loaded_tasks)),
@@ -100,6 +112,9 @@ impl DownloadManager {
             rate_window_start_ms: Arc::new(AtomicU64::new(0)),
             rate_window_bytes: Arc::new(AtomicU64::new(0)),
             task_speed_limits: Arc::new(RwLock::new(HashMap::new())),
+            aria2_daemon: Arc::new(tokio::sync::Mutex::new(None)),
+            active_torrents: Arc::new(AtomicU64::new(0)),
+            local_rpc_client,
         }
     }
 
@@ -217,8 +232,10 @@ impl DownloadManager {
         page_title: Option<String>,
         headers: HashMap<String, String>,
     ) -> bool {
-        let is_media = is_media_site(&url)
-            || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false);
+        let is_tor = is_torrent_source(&url);
+        let is_media = !is_tor
+            && (is_media_site(&url)
+                || format_id.as_ref().map(|f| !f.trim().is_empty()).unwrap_or(false));
         let suggested_dir = self
             .suggested_dir_for_page(page_title.as_deref(), filename.as_deref())
             .await
@@ -236,6 +253,7 @@ impl DownloadManager {
             "filename": filename.unwrap_or_default(),
             "format_id": format_id.unwrap_or_default(),
             "is_media": is_media,
+            "is_torrent": is_tor,
             "page_title": clean_title,
             "suggested_dir": suggested_dir,
             "headers": headers,
@@ -326,21 +344,54 @@ impl DownloadManager {
         connections: Option<usize>,
         format_id: Option<String>,
         headers: Option<HashMap<String, String>>,
+        media_options: Option<MediaOptions>,
+        selected_files: Option<Vec<usize>>,
     ) -> Result<DownloadTask, String> {
         let settings = self.settings.read().await.clone();
-        let resolved = resolve_url(
-            &raw_url,
-            settings.github_acceleration_enabled,
-            settings.huggingface_acceleration_enabled,
-        );
+        let is_tor = is_torrent_source(&raw_url);
+        let resolved = if is_tor {
+            crate::resolvers::ResolvedLink {
+                resolved_url: raw_url.trim().to_string(),
+                mirrors: vec![],
+            }
+        } else {
+            resolve_url(
+                &raw_url,
+                settings.github_acceleration_enabled,
+                settings.huggingface_acceleration_enabled,
+            )
+        };
 
-        let url_name = Self::extract_filename_from_url(&resolved.resolved_url);
+        let url_name = if is_tor {
+            let trimmed = raw_url.trim();
+            if trimmed.to_lowercase().starts_with("magnet:?") {
+                parse_magnet_uri(trimmed).name
+            } else if Path::new(trimmed).is_file() {
+                if let Ok(bytes) = fs::read(trimmed) {
+                    parse_torrent_bytes(&bytes)
+                        .map(|p| p.name)
+                        .unwrap_or_else(|_| {
+                            Path::new(trimmed)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Torrent Download")
+                                .to_string()
+                        })
+                } else {
+                    "Torrent Download".to_string()
+                }
+            } else {
+                Self::extract_filename_from_url(&resolved.resolved_url)
+            }
+        } else {
+            Self::extract_filename_from_url(&resolved.resolved_url)
+        };
         let initial_name = custom_filename
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(|s| {
                 let has_ext = Path::new(&s).extension().is_some();
-                if !has_ext && Path::new(&url_name).extension().is_some() && url_name != "download.bin" {
+                if !is_tor && !has_ext && Path::new(&url_name).extension().is_some() && url_name != "download.bin" {
                     url_name.clone()
                 } else {
                     s
@@ -348,14 +399,22 @@ impl DownloadManager {
             })
             .unwrap_or(url_name);
         let clean_name = sanitize_filename(&initial_name);
-        let category = detect_category(&clean_name, &resolved.resolved_url);
+        let category = if is_tor {
+            "Torrent".to_string()
+        } else {
+            detect_category(&clean_name, &resolved.resolved_url)
+        };
 
         let target_dir = custom_dir
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| settings.default_download_dir.clone());
         let _ = fs::create_dir_all(&target_dir);
 
-        let (clean_name, save_path_buf) = Self::unique_save_path(Path::new(&target_dir), &clean_name);
+        let (clean_name, save_path_buf) = if is_tor {
+            (clean_name.clone(), Path::new(&target_dir).join(&clean_name))
+        } else {
+            Self::unique_save_path(Path::new(&target_dir), &clean_name)
+        };
         let save_path = save_path_buf.to_string_lossy().to_string();
 
         let task_id = Uuid::new_v4().to_string();
@@ -397,6 +456,12 @@ impl DownloadManager {
             segments: Vec::new(),
             headers: headers.unwrap_or_default(),
             speed_limit_kbps: 0,
+            media_options,
+            is_torrent: is_tor,
+            peers: 0,
+            seeders: 0,
+            upload_speed_bps: 0.0,
+            selected_files: selected_files.unwrap_or_default(),
             created_at: now,
         };
 
@@ -628,6 +693,12 @@ impl DownloadManager {
             Some(t) => t,
             None => return,
         };
+
+        // Check if BitTorrent / Magnet source
+        if task_snapshot.is_torrent || is_torrent_source(&task_snapshot.original_url) {
+            self.run_torrent_task(task_id, task_snapshot, stop_flag).await;
+            return;
+        }
 
         // Check if media site or explicit yt-dlp format
         if is_media_site(&task_snapshot.original_url) || !task_snapshot.format_id.is_empty() {
@@ -1254,6 +1325,187 @@ impl DownloadManager {
         }
     }
 
+    pub fn is_playlist_url(raw_url: &str) -> bool {
+        let lower = raw_url.trim().to_lowercase();
+        if lower.contains("/playlist") || lower.contains("/sets/") || lower.contains("/album/") {
+            return true;
+        }
+        if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
+            for (k, v) in parsed.query_pairs() {
+                if k == "list" {
+                    let lv = v.trim();
+                    if !lv.is_empty() && !lv.to_ascii_uppercase().starts_with("RD") {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn build_yt_dlp_args(
+        url: &str,
+        out_dir: &Path,
+        format_id: &str,
+        opts: Option<&MediaOptions>,
+        ffmpeg_dir: Option<&Path>,
+        proxy_url: &str,
+        user_agent: Option<&str>,
+    ) -> (Vec<String>, PathBuf) {
+        let container = opts
+            .map(|o| o.container.trim().to_lowercase())
+            .unwrap_or_default();
+        let audio_lang = opts
+            .map(|o| o.audio_lang.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .unwrap_or_default();
+
+        let is_audio = matches!(container.as_str(), "mp3" | "m4a")
+            || (container.is_empty() && format_id.contains("bestaudio") && !format_id.contains("video"));
+
+        let base_fmt = if format_id.is_empty() || format_id == "prompt" {
+            if is_audio {
+                "bestaudio/best".to_string()
+            } else {
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string()
+            }
+        } else if is_audio && format_id.contains("video") {
+            "bestaudio/best".to_string()
+        } else {
+            format_id.to_string()
+        };
+
+        let fmt = if !audio_lang.is_empty() {
+            if is_audio {
+                format!("bestaudio[language={}]/bestaudio/best", audio_lang)
+            } else if base_fmt.contains("+bestaudio[ext=m4a]") {
+                format!(
+                    "{}+bestaudio[language={}]/bestvideo+bestaudio[language={}]/bestvideo+bestaudio/best",
+                    base_fmt.split("+bestaudio").next().unwrap_or("bestvideo"),
+                    audio_lang,
+                    audio_lang
+                )
+            } else if base_fmt.contains("+bestaudio") {
+                format!(
+                    "{}+bestaudio[language={}]/bestvideo+bestaudio/best",
+                    base_fmt.split("+bestaudio").next().unwrap_or("bestvideo"),
+                    audio_lang
+                )
+            } else {
+                base_fmt
+            }
+        } else {
+            base_fmt
+        };
+
+        let download_playlist = opts.map(|o| o.download_playlist).unwrap_or(false);
+        let target_dir = if download_playlist {
+            let folder_name = opts
+                .map(|o| Self::sanitize_folder_component(&o.playlist_title))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Playlist".to_string());
+            out_dir.join(folder_name)
+        } else {
+            out_dir.to_path_buf()
+        };
+
+        let out_template = if download_playlist {
+            target_dir
+                .join("%(playlist_index)02d - %(title).90s.%(ext)s")
+                .to_string_lossy()
+                .to_string()
+        } else {
+            target_dir
+                .join("%(title).100s.%(ext)s")
+                .to_string_lossy()
+                .to_string()
+        };
+
+        let mut args = vec![
+            "--newline".to_string(),
+            if download_playlist { "--yes-playlist".to_string() } else { "--no-playlist".to_string() },
+            "--windows-filenames".to_string(),
+            "-f".to_string(),
+            fmt,
+            "-o".to_string(),
+            out_template,
+        ];
+
+        if download_playlist {
+            if let Some(items) = opts.map(|o| o.playlist_items.trim()).filter(|s| !s.is_empty()) {
+                args.extend(["--playlist-items".to_string(), items.to_string()]);
+            }
+        }
+
+        if is_audio {
+            let audio_ext = if container == "m4a" { "m4a" } else { "mp3" };
+            args.extend([
+                "-x".to_string(),
+                "--audio-format".to_string(),
+                audio_ext.to_string(),
+            ]);
+        } else {
+            let merge_ext = if container == "mkv" { "mkv" } else { "mp4" };
+            args.extend([
+                "--merge-output-format".to_string(),
+                merge_ext.to_string(),
+            ]);
+        }
+
+        if let Some(o) = opts {
+            if o.subtitles_enabled {
+                args.push("--write-subs".to_string());
+                if o.include_auto_subs {
+                    args.push("--write-auto-subs".to_string());
+                }
+                let langs = if o.subtitle_langs.trim().is_empty() {
+                    "en"
+                } else {
+                    o.subtitle_langs.trim()
+                };
+                args.extend(["--sub-langs".to_string(), langs.to_string()]);
+                if o.embed_subtitles && !is_audio {
+                    args.push("--embed-subs".to_string());
+                } else {
+                    args.extend(["--convert-subs".to_string(), "srt".to_string()]);
+                }
+            }
+            if o.embed_thumbnail {
+                args.push("--embed-thumbnail".to_string());
+            }
+            if o.embed_metadata {
+                args.push("--embed-metadata".to_string());
+                args.push("--embed-chapters".to_string());
+            }
+            let c_start = o.clip_start.trim();
+            let c_end = o.clip_end.trim();
+            if !c_start.is_empty() || !c_end.is_empty() {
+                let s_val = if c_start.is_empty() { "0" } else { c_start };
+                let e_val = if c_end.is_empty() { "inf" } else { c_end };
+                args.extend([
+                    "--download-sections".to_string(),
+                    format!("*{}-{}", s_val, e_val),
+                    "--force-keyframes-at-cuts".to_string(),
+                ]);
+            }
+        }
+
+        if let Some(ff_dir) = ffmpeg_dir {
+            args.extend([
+                "--ffmpeg-location".to_string(),
+                ff_dir.to_string_lossy().to_string(),
+            ]);
+        }
+        if !proxy_url.trim().is_empty() {
+            args.extend(["--proxy".to_string(), proxy_url.trim().to_string()]);
+        }
+        if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+            args.extend(["--user-agent".to_string(), ua.to_string()]);
+        }
+        args.push(url.to_string());
+        (args, target_dir)
+    }
+
     async fn run_media_task(&self, task_id: String, task: DownloadTask, stop_flag: Arc<AtomicBool>) {
         let out_dir = Path::new(&task.save_path)
             .parent()
@@ -1261,28 +1513,6 @@ impl DownloadManager {
             .to_path_buf();
         let _ = fs::create_dir_all(&out_dir);
 
-        let is_audio = task.format_id.contains("bestaudio") && !task.format_id.contains("video");
-        let fmt = if task.format_id.is_empty() || task.format_id == "prompt" {
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string()
-        } else {
-            task.format_id.clone()
-        };
-
-        let out_template = out_dir.join("%(title).100s.%(ext)s").to_string_lossy().to_string();
-        let mut args = vec![
-            "--newline".to_string(),
-            "--no-playlist".to_string(),
-            "--windows-filenames".to_string(),
-            "-f".to_string(),
-            fmt,
-            "-o".to_string(),
-            out_template,
-        ];
-        if is_audio {
-            args.extend(["-x".to_string(), "--audio-format".to_string(), "mp3".to_string()]);
-        } else {
-            args.extend(["--merge-output-format".to_string(), "mp4".to_string()]);
-        }
         let mut yt_dlp_bin = match self.ensure_yt_dlp(Some(&task_id), Some(&stop_flag)).await {
             Ok(p) => p,
             Err(_) => {
@@ -1303,11 +1533,11 @@ impl DownloadManager {
                 return;
             }
         };
-        if let Some(ffmpeg_exe) = self.ensure_ffmpeg(Some(&task_id), Some(&stop_flag)).await {
-            if let Some(dir) = ffmpeg_exe.parent() {
-                args.extend(["--ffmpeg-location".to_string(), dir.to_string_lossy().to_string()]);
-            }
-        }
+        let ffmpeg_dir = self
+            .ensure_ffmpeg(Some(&task_id), Some(&stop_flag))
+            .await
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
         if stop_flag.load(Ordering::SeqCst) {
             if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                 t.status = TaskStatus::Paused;
@@ -1327,13 +1557,19 @@ impl DownloadManager {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| settings_now.proxy_url.trim())
             .to_string();
-        if !proxy_url.is_empty() {
-            args.extend(["--proxy".to_string(), proxy_url]);
-        }
-        if let Some(ua) = media_rule.and_then(|r| r.user_agent.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
-            args.extend(["--user-agent".to_string(), ua.to_string()]);
-        }
-        args.push(task.original_url.clone());
+        let user_agent = media_rule.and_then(|r| r.user_agent.as_deref());
+
+        let (args, target_dir) = Self::build_yt_dlp_args(
+            &task.original_url,
+            &out_dir,
+            &task.format_id,
+            task.media_options.as_ref(),
+            ffmpeg_dir.as_deref(),
+            &proxy_url,
+            user_agent,
+        );
+        let _ = fs::create_dir_all(&target_dir);
+        let is_playlist = task.media_options.as_ref().map(|o| o.download_playlist).unwrap_or(false);
 
         let mut run_args = Vec::new();
         if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
@@ -1375,7 +1611,12 @@ impl DownloadManager {
                     t.progress_pct = 100.0;
                     t.speed_bps = 0.0;
                     t.error_message.clear();
-                    if let Ok(meta) = fs::metadata(&t.save_path) {
+                    if is_playlist {
+                        t.save_path = target_dir.to_string_lossy().to_string();
+                        if let Some(title) = t.media_options.as_ref().map(|o| o.playlist_title.trim()).filter(|s| !s.is_empty()) {
+                            t.filename = title.to_string();
+                        }
+                    } else if let Ok(meta) = fs::metadata(&t.save_path) {
                         t.file_size = meta.len();
                         t.downloaded_bytes = meta.len();
                     }
@@ -1439,6 +1680,7 @@ impl DownloadManager {
             r"\[(?:download|Merger|ExtractAudio)\]\s+(?:Destination:\s+|Merging formats into\s+\x22?)(.+?)\x22?$",
         )
         .unwrap();
+        let item_re = regex::Regex::new(r"\[download\]\s+Downloading item\s+(\d+)\s+of\s+(\d+)").unwrap();
 
         let stderr_handle = child.stderr.take().map(|stderr| {
             tokio::spawn(async move {
@@ -1457,6 +1699,14 @@ impl DownloadManager {
                 if stop_flag.load(Ordering::SeqCst) {
                     let _ = child.kill().await;
                     return Ok(Some("Paused".to_string()));
+                }
+                if let Some(caps) = item_re.captures(&line) {
+                    let cur = caps.get(1).map(|m| m.as_str()).unwrap_or("1");
+                    let tot = caps.get(2).map(|m| m.as_str()).unwrap_or("?");
+                    if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+                        t.error_message = format!("Downloading item {} of {}", cur, tot);
+                    }
+                    self.emit_tasks().await;
                 }
                 if let Some(caps) = dest_re.captures(&line) {
                     let dest = caps
@@ -1644,28 +1894,8 @@ impl DownloadManager {
             Ok(p) => p,
             Err(_) => PathBuf::from("yt-dlp"),
         };
-        let mut cmd = Command::new(&yt_dlp_bin);
-        let mut probe_args: Vec<String> = Vec::new();
-        if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
-            probe_args.push("--no-check-certificates".to_string());
-        }
-        if !proxy_url.is_empty() {
-            probe_args.extend(["--proxy".to_string(), proxy_url.clone()]);
-        }
-        probe_args.extend([
-            "--dump-single-json".to_string(),
-            "--no-playlist".to_string(),
-            url.to_string(),
-        ]);
-        cmd.args(&probe_args)
-            .env("PYTHONUNBUFFERED", "1")
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8");
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let looks_like_playlist = Self::is_playlist_url(url);
+
         let formats = vec![
             MediaFormat {
                 format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string(),
@@ -1689,7 +1919,42 @@ impl DownloadManager {
             },
         ];
 
-        let mut output = cmd.output().await;
+        let build_probe_args = |no_cert: bool, flat: bool| {
+            let mut a = Vec::new();
+            if no_cert {
+                a.push("--no-check-certificates".to_string());
+            }
+            if !proxy_url.is_empty() {
+                a.extend(["--proxy".to_string(), proxy_url.clone()]);
+            }
+            a.push("--dump-single-json".to_string());
+            if flat {
+                a.push("--flat-playlist".to_string());
+            } else {
+                a.push("--no-playlist".to_string());
+            }
+            a.push(url.to_string());
+            a
+        };
+
+        let run_probe = |args: Vec<String>| {
+            let bin = yt_dlp_bin.clone();
+            async move {
+                let mut cmd = Command::new(&bin);
+                cmd.args(&args)
+                    .env("PYTHONUNBUFFERED", "1")
+                    .env("PYTHONUTF8", "1")
+                    .env("PYTHONIOENCODING", "utf-8");
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x08000000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                cmd.output().await
+            }
+        };
+
+        let mut output = run_probe(build_probe_args(YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed), looks_like_playlist)).await;
         if let Ok(ref out) = output {
             if !out.status.success() {
                 let err_str = String::from_utf8_lossy(&out.stderr).to_lowercase();
@@ -1698,22 +1963,7 @@ impl DownloadManager {
                     || err_str.contains("ssl:")
                 {
                     YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
-                    let mut retry = Command::new(&yt_dlp_bin);
-                    let mut rargs = vec!["--no-check-certificates".to_string()];
-                    if !proxy_url.is_empty() {
-                        rargs.extend(["--proxy".to_string(), proxy_url.clone()]);
-                    }
-                    rargs.extend(["--dump-single-json".to_string(), "--no-playlist".to_string(), url.to_string()]);
-                    retry.args(&rargs)
-                        .env("PYTHONUNBUFFERED", "1")
-                        .env("PYTHONUTF8", "1")
-                        .env("PYTHONIOENCODING", "utf-8");
-                    #[cfg(windows)]
-                    {
-                        const CREATE_NO_WINDOW: u32 = 0x08000000;
-                        retry.creation_flags(CREATE_NO_WINDOW);
-                    }
-                    output = retry.output().await;
+                    output = run_probe(build_probe_args(true, looks_like_playlist)).await;
                 }
             }
         }
@@ -1721,22 +1971,173 @@ impl DownloadManager {
         match output {
             Ok(out) if out.status.success() => {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    let is_pl = looks_like_playlist
+                        && (val["_type"].as_str() == Some("playlist")
+                            || val["entries"].as_array().map(|a| a.len() > 1).unwrap_or(false));
+
                     let title = val["title"].as_str().unwrap_or("Media Video").to_string();
-                    let uploader = val["uploader"].as_str().unwrap_or("Unknown").to_string();
+                    let uploader = val["uploader"]
+                        .as_str()
+                        .or_else(|| val["channel"].as_str())
+                        .unwrap_or("Unknown")
+                        .to_string();
                     let dur_sec = val["duration"].as_u64().unwrap_or(0);
                     let duration = if dur_sec > 0 {
                         format!("{}:{:02}", dur_sec / 60, dur_sec % 60)
+                    } else if is_pl {
+                        "Playlist".to_string()
                     } else {
                         "Unknown".to_string()
                     };
                     let thumbnail = val["thumbnail"].as_str().unwrap_or("").to_string();
+
+                    let mut entries = Vec::new();
+                    if is_pl {
+                        if let Some(arr) = val["entries"].as_array() {
+                            for (i, item) in arr.iter().take(200).enumerate() {
+                                let d = item["duration"].as_f64().unwrap_or(0.0) as u64;
+                                let d_str = if d > 0 { format!("{}:{:02}", d / 60, d % 60) } else { String::new() };
+                                let e_title = item["title"]
+                                    .as_str()
+                                    .unwrap_or("Playlist Video")
+                                    .to_string();
+                                let e_id = item["id"].as_str().unwrap_or("").to_string();
+                                let e_url = item["url"]
+                                    .as_str()
+                                    .or_else(|| item["webpage_url"].as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                entries.push(PlaylistEntry {
+                                    index: i + 1,
+                                    id: e_id,
+                                    title: e_title,
+                                    duration: d_str,
+                                    url: e_url,
+                                });
+                            }
+                        }
+                    }
+
+                    let mut subtitles = Vec::new();
+                    let mut seen_subs = std::collections::HashSet::new();
+                    if let Some(obj) = val["subtitles"].as_object() {
+                        for (lang, tracks) in obj.iter().take(24) {
+                            if lang == "live_chat" || !seen_subs.insert(lang.clone()) {
+                                continue;
+                            }
+                            let label = tracks
+                                .as_array()
+                                .and_then(|a| a.first())
+                                .and_then(|t| t["name"].as_str())
+                                .unwrap_or(lang)
+                                .to_string();
+                            subtitles.push(SubtitleTrack {
+                                lang: lang.clone(),
+                                label,
+                                auto: false,
+                            });
+                        }
+                    }
+                    if let Some(obj) = val["automatic_captions"].as_object() {
+                        for lang in ["en", "bn", "hi", "es", "fr", "de", "ar", "ja"] {
+                            if let Some(tracks) = obj.get(lang) {
+                                if seen_subs.insert(lang.to_string()) {
+                                    let label = tracks
+                                        .as_array()
+                                        .and_then(|a| a.first())
+                                        .and_then(|t| t["name"].as_str())
+                                        .unwrap_or(lang)
+                                        .to_string();
+                                    subtitles.push(SubtitleTrack {
+                                        lang: lang.to_string(),
+                                        label: format!("{} (Auto)", label),
+                                        auto: true,
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    let mut audio_tracks = Vec::new();
+                    let mut seen_audio = std::collections::HashSet::new();
+                    let mut detected_heights = std::collections::BTreeSet::new();
+                    if let Some(fmts) = val["formats"].as_array() {
+                        for f in fmts {
+                            let vcodec = f["vcodec"].as_str().unwrap_or("none");
+                            let acodec = f["acodec"].as_str().unwrap_or("none");
+                            if vcodec != "none" {
+                                if let Some(h) = f["height"].as_u64() {
+                                    if matches!(h, 2160 | 1440 | 1080 | 720 | 480 | 360) {
+                                        detected_heights.insert(h);
+                                    }
+                                }
+                            } else if acodec != "none" {
+                                if let Some(lang) = f["language"].as_str().filter(|l| !l.trim().is_empty()) {
+                                    if seen_audio.insert(lang.to_string()) {
+                                        let abr = f["abr"].as_f64().unwrap_or(0.0) as u32;
+                                        let fid = f["format_id"].as_str().unwrap_or("").to_string();
+                                        let note = f["format_note"].as_str().unwrap_or("");
+                                        audio_tracks.push(AudioTrack {
+                                            format_id: fid,
+                                            lang: lang.to_string(),
+                                            label: if note.is_empty() {
+                                                lang.to_uppercase()
+                                            } else {
+                                                format!("{} ({})", lang.to_uppercase(), note)
+                                            },
+                                            abr,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let mut rich_formats = vec![MediaFormat {
+                        format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best".to_string(),
+                        label: "Best Available Quality (Auto MP4)".to_string(),
+                        ext: "mp4".to_string(),
+                    }];
+                    if detected_heights.is_empty() {
+                        rich_formats.extend(formats.iter().skip(1).cloned());
+                    } else {
+                        for h in detected_heights.iter().rev() {
+                            rich_formats.push(MediaFormat {
+                                format_id: format!("bestvideo[height<={}]+bestaudio/best[height<={}]", h, h),
+                                label: format!("{}p{} (MP4)", h, if *h >= 2160 { " 4K" } else if *h == 1080 { " Full HD" } else if *h == 720 { " HD" } else { "" }),
+                                ext: "mp4".to_string(),
+                            });
+                        }
+                        rich_formats.push(MediaFormat {
+                            format_id: "bestaudio/best".to_string(),
+                            label: "Audio Only (320kbps MP3)".to_string(),
+                            ext: "mp3".to_string(),
+                        });
+                    }
+
+                    let playlist_count = if is_pl {
+                        val["playlist_count"]
+                            .as_u64()
+                            .map(|n| n as usize)
+                            .unwrap_or(entries.len())
+                    } else {
+                        0
+                    };
+                    let playlist_title = if is_pl { title.clone() } else { String::new() };
+
                     return MediaProbeResult {
                         title,
                         uploader,
                         duration,
                         thumbnail,
-                        formats,
+                        formats: rich_formats,
                         error: String::new(),
+                        is_playlist: is_pl,
+                        playlist_title,
+                        playlist_count,
+                        entries,
+                        subtitles,
+                        audio_tracks,
                     };
                 }
             }
@@ -1750,6 +2151,12 @@ impl DownloadManager {
             thumbnail: String::new(),
             formats,
             error: "Could not probe metadata; you can still download directly.".to_string(),
+            is_playlist: false,
+            playlist_title: String::new(),
+            playlist_count: 0,
+            entries: Vec::new(),
+            subtitles: Vec::new(),
+            audio_tracks: Vec::new(),
         }
     }
 
@@ -2131,14 +2538,16 @@ impl DownloadManager {
                     if trimmed != last_clip {
                         last_clip = trimmed.clone();
                         let lower = trimmed.to_lowercase();
-                        if (lower.starts_with("http://") || lower.starts_with("https://"))
+                        let is_magnet_clip = lower.starts_with("magnet:?") && !lower.contains('\n') && trimmed.len() < 4096;
+                        let is_http_clip = (lower.starts_with("http://") || lower.starts_with("https://"))
                             && !lower.contains('\n')
-                            && trimmed.len() < 1024
-                        {
+                            && trimmed.len() < 1024;
+                        if is_magnet_clip || is_http_clip {
                             let path_part = lower.split('?').next().unwrap_or("");
                             let dl_exts = [
                                 ".zip", ".rar", ".7z", ".tar", ".gz", ".exe", ".msi", ".iso",
                                 ".mp4", ".mkv", ".mp3", ".flac", ".pdf", ".apk", ".dmg", ".bin",
+                                ".torrent",
                             ];
                             let matches_ext = dl_exts.iter().any(|e| path_part.ends_with(e));
                             let already_tracked = self
@@ -2147,7 +2556,7 @@ impl DownloadManager {
                                 .await
                                 .values()
                                 .any(|t| t.original_url == trimmed || t.url == trimmed);
-                            if (matches_ext || is_media_site(&trimmed)) && !already_tracked {
+                            if (is_magnet_clip || matches_ext || is_media_site(&trimmed)) && !already_tracked {
                                 let _ = self
                                     .prompt_incoming_download(
                                         trimmed,
@@ -2215,7 +2624,7 @@ impl DownloadManager {
         let ua = ua_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.1");
+            .unwrap_or("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 FalconDM/3.2");
 
         if !proxy_url.is_empty() || ua_override.is_some() {
             let mut builder = reqwest::Client::builder()
@@ -2692,6 +3101,549 @@ impl DownloadManager {
         self.emit_media_engine_progress(task_id, "").await;
         Ok("Media engine repaired (yt-dlp & FFmpeg ready).".to_string())
     }
+
+    async fn download_aria2c_to_bin(
+        &self,
+        task_id: Option<&str>,
+        label: &str,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        let dest = bin_dir.join("aria2c.exe");
+        let zip_part = std::env::temp_dir().join("falcondm_aria2.zip.part");
+
+        let url = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
+        let size = self
+            .download_to_part_with_progress(url, &zip_part, label, task_id, stop_flag)
+            .await?;
+        if size <= 100_000 {
+            let _ = fs::remove_file(&zip_part);
+            self.emit_media_engine_progress(task_id, "").await;
+            return Err("Downloaded aria2 package was incomplete.".to_string());
+        }
+
+        self.emit_media_engine_progress(task_id, "Extracting aria2c.exe...").await;
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let ps = format!(
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+                 $z = [System.IO.Compression.ZipFile]::OpenRead('{}'); \
+                 foreach ($e in $z.Entries) {{ \
+                   if ($e.Name -eq 'aria2c.exe') {{ \
+                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, '{}', $true) \
+                   }} \
+                 }}; \
+                 $z.Dispose()",
+                zip_part.to_string_lossy().replace('\'', "''"),
+                dest.to_string_lossy().replace('\'', "''")
+            );
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", &ps]);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.output().await;
+        }
+        let _ = fs::remove_file(&zip_part);
+        self.emit_media_engine_progress(task_id, "").await;
+
+        if Self::is_valid_binary(&dest) {
+            Ok(dest)
+        } else {
+            Err("aria2c.exe missing after extraction.".to_string())
+        }
+    }
+
+    pub async fn ensure_aria2c(
+        &self,
+        task_id: Option<&str>,
+        stop_flag: Option<&Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
+        if let Some(p) = Self::find_existing_binary("aria2c.exe") {
+            return Ok(p);
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        if let Some(p) = Self::find_existing_binary("aria2c.exe") {
+            return Ok(p);
+        }
+        self.download_aria2c_to_bin(task_id, "Installing aria2c.exe", stop_flag).await
+    }
+
+    pub async fn repair_torrent_engine(&self, task_id: Option<&str>) -> Result<String, String> {
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        self.shutdown_all_sidecars().await;
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let dest = bin_dir.join("aria2c.exe");
+        if !Self::is_recently_installed(&dest, 60) {
+            self.download_aria2c_to_bin(task_id, "Repairing aria2c.exe", None).await?;
+        }
+        self.emit_media_engine_progress(task_id, "").await;
+        Ok("BitTorrent engine repaired (aria2c ready).".to_string())
+    }
+
+    pub async fn get_engine_status(&self) -> EngineStatus {
+        EngineStatus {
+            yt_dlp: Self::find_existing_binary("yt-dlp.exe").is_some(),
+            ffmpeg: Self::find_existing_binary("ffmpeg.exe").is_some(),
+            aria2c: Self::find_existing_binary("aria2c.exe").is_some(),
+        }
+    }
+
+    pub async fn shutdown_aria2_if_idle(&self) {
+        if self.active_torrents.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        let daemon_opt = self.aria2_daemon.lock().await.take();
+        if let Some(mut d) = daemon_opt {
+            d.shutdown(&self.local_rpc_client).await;
+        }
+    }
+
+    pub async fn shutdown_all_sidecars(&self) {
+        let daemon_opt = self.aria2_daemon.lock().await.take();
+        if let Some(mut d) = daemon_opt {
+            d.shutdown(&self.local_rpc_client).await;
+        }
+    }
+
+    pub async fn probe_torrent(&self, source: &str, base64_data: Option<&str>) -> TorrentProbeResult {
+        let torrents_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("torrents");
+        let _ = fs::create_dir_all(&torrents_dir);
+
+        if let Some(b64) = base64_data.map(str::trim).filter(|s| !s.is_empty()) {
+            let clean_b64 = b64.split(',').last().unwrap_or(b64);
+            match general_purpose::STANDARD.decode(clean_b64) {
+                Ok(bytes) => match parse_torrent_bytes(&bytes) {
+                    Ok(mut parsed) => {
+                        let out_path = torrents_dir.join(format!("{}.torrent", Uuid::new_v4()));
+                        if fs::write(&out_path, &bytes).is_ok() {
+                            parsed.torrent_path = Some(out_path.to_string_lossy().to_string());
+                        }
+                        return parsed;
+                    }
+                    Err(e) => {
+                        return TorrentProbeResult {
+                            name: "Invalid .torrent".to_string(),
+                            error: e,
+                            ..Default::default()
+                        };
+                    }
+                },
+                Err(e) => {
+                    return TorrentProbeResult {
+                        name: "Invalid .torrent data".to_string(),
+                        error: format!("Base64 decode failed: {}", e),
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+
+        let trimmed = source.trim();
+        let src_path = Path::new(trimmed);
+        if src_path.is_file() {
+            match fs::read(src_path) {
+                Ok(bytes) => match parse_torrent_bytes(&bytes) {
+                    Ok(mut parsed) => {
+                        parsed.torrent_path = Some(trimmed.to_string());
+                        return parsed;
+                    }
+                    Err(e) => {
+                        return TorrentProbeResult {
+                            name: src_path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Torrent")
+                                .to_string(),
+                            error: e,
+                            ..Default::default()
+                        };
+                    }
+                },
+                Err(e) => {
+                    return TorrentProbeResult {
+                        name: "Torrent".to_string(),
+                        error: format!("Failed reading .torrent file: {}", e),
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+
+        if trimmed.to_lowercase().starts_with("magnet:?") {
+            let parsed = parse_magnet_uri(trimmed);
+            // Best-effort quick metadata peek if aria2c is already installed locally
+            if !parsed.info_hash.is_empty() {
+                if let Some(aria2c_bin) = Self::find_existing_binary("aria2c.exe") {
+                    let meta_dir = torrents_dir.join(format!("meta_{}", Uuid::new_v4().simple()));
+                    let _ = fs::create_dir_all(&meta_dir);
+                    let mut cmd = Command::new(&aria2c_bin);
+                    cmd.args([
+                        "--bt-metadata-only=true",
+                        "--bt-save-metadata=true",
+                        "--enable-dht=true",
+                        "--enable-peer-exchange=true",
+                        "--bt-enable-lpd=true",
+                        "--console-log-level=warn",
+                        "--summary-interval=0",
+                        "--dir",
+                        &meta_dir.to_string_lossy(),
+                        trimmed,
+                    ])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    if let Ok(mut child) = cmd.spawn() {
+                        let ok = tokio::time::timeout(Duration::from_secs(7), child.wait()).await;
+                        if ok.is_err() {
+                            let _ = child.kill().await;
+                        }
+                        if let Ok(entries) = fs::read_dir(&meta_dir) {
+                            for entry in entries.flatten() {
+                                let p = entry.path();
+                                if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("torrent")).unwrap_or(false) {
+                                    if let Ok(bytes) = fs::read(&p) {
+                                        if let Ok(mut meta_parsed) = parse_torrent_bytes(&bytes) {
+                                            let saved = torrents_dir.join(format!("{}.torrent", Uuid::new_v4()));
+                                            if fs::rename(&p, &saved).is_ok() {
+                                                meta_parsed.torrent_path = Some(saved.to_string_lossy().to_string());
+                                            }
+                                            if meta_parsed.info_hash.is_empty() {
+                                                meta_parsed.info_hash = parsed.info_hash.clone();
+                                            }
+                                            let _ = fs::remove_dir_all(&meta_dir);
+                                            return meta_parsed;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&meta_dir);
+                }
+            }
+            return parsed;
+        }
+
+        TorrentProbeResult {
+            name: Self::extract_filename_from_url(trimmed),
+            error: String::new(),
+            ..Default::default()
+        }
+    }
+
+    async fn aria2_rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut guard = self.aria2_daemon.lock().await;
+        if guard.is_none() {
+            let aria2_bin = Self::find_existing_binary("aria2c.exe")
+                .ok_or_else(|| "BitTorrent engine (aria2c.exe) not found. Click Repair.".to_string())?;
+            let data_dir = self
+                .state_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            let d = Aria2Daemon::spawn_on_demand(&aria2_bin, &data_dir, &self.local_rpc_client).await?;
+            *guard = Some(d);
+        }
+        let res = guard
+            .as_ref()
+            .unwrap()
+            .rpc_call(&self.local_rpc_client, method, params.clone())
+            .await;
+        if res.is_err() {
+            let need_respawn = guard
+                .as_mut()
+                .map(|d| matches!(d.child.try_wait(), Ok(Some(_))))
+                .unwrap_or(false);
+            if need_respawn {
+                let aria2_bin = Self::find_existing_binary("aria2c.exe")
+                    .ok_or_else(|| "BitTorrent engine (aria2c.exe) missing.".to_string())?;
+                let data_dir = self
+                    .state_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                let d = Aria2Daemon::spawn_on_demand(&aria2_bin, &data_dir, &self.local_rpc_client).await?;
+                *guard = Some(d);
+                return guard
+                    .as_ref()
+                    .unwrap()
+                    .rpc_call(&self.local_rpc_client, method, params)
+                    .await;
+            }
+        }
+        res
+    }
+
+    async fn run_torrent_task(&self, task_id: String, task: DownloadTask, stop_flag: Arc<AtomicBool>) {
+        self.active_torrents.fetch_add(1, Ordering::SeqCst);
+
+        let aria2c_bin = match self.ensure_aria2c(Some(&task_id), Some(&stop_flag)).await {
+            Ok(p) => p,
+            Err(e) => {
+                let paused = stop_flag.load(Ordering::SeqCst);
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    t.status = if paused { TaskStatus::Paused } else { TaskStatus::Error };
+                    t.error_message = if paused { String::new() } else { e };
+                    t.speed_bps = 0.0;
+                    t.upload_speed_bps = 0.0;
+                }
+                self.active_torrents.fetch_sub(1, Ordering::SeqCst);
+                self.save_state().await;
+                self.emit_tasks().await;
+                self.promote_queued_tasks().await;
+                self.shutdown_aria2_if_idle().await;
+                return;
+            }
+        };
+
+        {
+            let mut guard = self.aria2_daemon.lock().await;
+            let dead = guard
+                .as_mut()
+                .map(|d| matches!(d.child.try_wait(), Ok(Some(_))))
+                .unwrap_or(true);
+            if dead {
+                let data_dir = self
+                    .state_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                match Aria2Daemon::spawn_on_demand(&aria2c_bin, &data_dir, &self.local_rpc_client).await {
+                    Ok(d) => *guard = Some(d),
+                    Err(e) => {
+                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                            t.status = TaskStatus::Error;
+                            t.error_message = e;
+                            t.speed_bps = 0.0;
+                        }
+                        self.active_torrents.fetch_sub(1, Ordering::SeqCst);
+                        self.save_state().await;
+                        self.emit_tasks().await;
+                        self.promote_queued_tasks().await;
+                        return;
+                    }
+                }
+            }
+        }
+
+        let dir_path = Path::new(&task.save_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let _ = fs::create_dir_all(&dir_path);
+        let dir_str = dir_path.to_string_lossy().to_string();
+
+        let settings_now = self.settings.read().await.clone();
+        let eff_lim = Self::effective_speed_limit_kbps(self.speed_limit_kbps.load(Ordering::Relaxed), task.speed_limit_kbps);
+        let proxy_url = settings_now.proxy_url.trim().to_string();
+        let seed_ratio = settings_now.torrent_seed_ratio;
+
+        let mut opts = serde_json::Map::new();
+        opts.insert("dir".to_string(), serde_json::json!(dir_str));
+        if let Some(sel) = format_select_file_arg(&task.selected_files) {
+            opts.insert("select-file".to_string(), serde_json::json!(sel));
+        }
+        if eff_lim > 0 {
+            opts.insert("max-download-limit".to_string(), serde_json::json!(format!("{}K", eff_lim)));
+        }
+        if !proxy_url.is_empty() {
+            opts.insert("all-proxy".to_string(), serde_json::json!(proxy_url));
+        }
+        if seed_ratio == 0.0 {
+            opts.insert("seed-time".to_string(), serde_json::json!("0"));
+        } else if seed_ratio > 0.0 {
+            opts.insert("seed-ratio".to_string(), serde_json::json!(format!("{:.2}", seed_ratio)));
+        }
+
+        let orig = task.original_url.trim();
+        let local_torrent = Path::new(orig);
+        let add_res = if local_torrent.is_file() {
+            match fs::read(local_torrent) {
+                Ok(bytes) => {
+                    let b64 = general_purpose::STANDARD.encode(bytes);
+                    self.aria2_rpc("aria2.addTorrent", serde_json::json!([b64, [], opts])).await
+                }
+                Err(e) => Err(format!("Failed reading .torrent file: {}", e)),
+            }
+        } else {
+            self.aria2_rpc("aria2.addUri", serde_json::json!([[orig], opts])).await
+        };
+
+        let mut gid = match add_res {
+            Ok(val) => val.as_str().unwrap_or("").to_string(),
+            Err(e) => {
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    t.status = TaskStatus::Error;
+                    t.error_message = e;
+                    t.speed_bps = 0.0;
+                }
+                self.active_torrents.fetch_sub(1, Ordering::SeqCst);
+                self.save_state().await;
+                self.emit_tasks().await;
+                self.promote_queued_tasks().await;
+                self.shutdown_aria2_if_idle().await;
+                return;
+            }
+        };
+
+        let mut last_limit = eff_lim;
+        loop {
+            if stop_flag.load(Ordering::SeqCst) {
+                let _ = self.aria2_rpc("aria2.forceRemove", serde_json::json!([gid])).await;
+                if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                    if t.status != TaskStatus::Error {
+                        t.status = TaskStatus::Paused;
+                        t.error_message.clear();
+                    }
+                    t.speed_bps = 0.0;
+                    t.upload_speed_bps = 0.0;
+                }
+                break;
+            }
+
+            let cur_task_lim = self
+                .task_speed_limits
+                .read()
+                .await
+                .get(&task_id)
+                .map(|a| a.load(Ordering::Relaxed))
+                .unwrap_or(0);
+            let cur_eff = Self::effective_speed_limit_kbps(self.speed_limit_kbps.load(Ordering::Relaxed), cur_task_lim);
+            if cur_eff != last_limit {
+                last_limit = cur_eff;
+                let lim_str = if cur_eff > 0 { format!("{}K", cur_eff) } else { "0".to_string() };
+                let _ = self
+                    .aria2_rpc("aria2.changeOption", serde_json::json!([gid, { "max-download-limit": lim_str }]))
+                    .await;
+            }
+
+            match self.aria2_rpc("aria2.tellStatus", serde_json::json!([gid])).await {
+                Ok(st) => {
+                    if let Some(next_gid) = st["followedBy"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                        if !next_gid.is_empty() && next_gid != gid {
+                            gid = next_gid.to_string();
+                            continue;
+                        }
+                    }
+
+                    let status_str = st["status"].as_str().unwrap_or("");
+                    let total_len = st["totalLength"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let comp_len = st["completedLength"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                    let dl_spd = st["downloadSpeed"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                    let ul_spd = st["uploadSpeed"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+                    let peers = st["connections"].as_str().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                    let seeders = st["numSeeders"].as_str().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+                    let is_seeder = st["seeder"].as_str() == Some("true");
+                    let bt_name = st["bittorrent"]["info"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty());
+
+                    let pct = if total_len > 0 {
+                        ((comp_len as f64 / total_len as f64) * 100.0).min(100.0)
+                    } else {
+                        0.0
+                    };
+                    let eta = if dl_spd > 0.0 && total_len > comp_len {
+                        ((total_len - comp_len) as f64 / dl_spd) as u64
+                    } else {
+                        0
+                    };
+
+                    if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                        t.file_size = total_len;
+                        t.downloaded_bytes = comp_len;
+                        t.progress_pct = pct;
+                        t.speed_bps = dl_spd;
+                        t.upload_speed_bps = ul_spd;
+                        t.peers = peers;
+                        t.seeders = seeders;
+                        t.eta_seconds = eta;
+                        if let Some(name) = bt_name {
+                            t.filename = sanitize_filename(name);
+                            if let Some(files) = st["files"].as_array() {
+                                if files.len() == 1 {
+                                    if let Some(fp) = files[0]["path"].as_str().filter(|s| !s.is_empty()) {
+                                        t.save_path = fp.to_string();
+                                    }
+                                } else if !files.is_empty() {
+                                    t.save_path = dir_path.join(name).to_string_lossy().to_string();
+                                }
+                            }
+                            if t.error_message == "Waiting for magnet metadata..." {
+                                t.error_message.clear();
+                            }
+                        } else if total_len == 0 && dl_spd == 0.0 {
+                            t.error_message = "Waiting for magnet metadata...".to_string();
+                        }
+                    }
+                    self.emit_tasks().await;
+
+                    if status_str == "complete" || (seed_ratio == 0.0 && is_seeder && total_len > 0 && comp_len >= total_len) {
+                        if status_str != "complete" {
+                            let _ = self.aria2_rpc("aria2.remove", serde_json::json!([gid])).await;
+                        }
+                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                            t.status = TaskStatus::Completed;
+                            t.progress_pct = 100.0;
+                            t.speed_bps = 0.0;
+                            t.upload_speed_bps = 0.0;
+                            t.error_message.clear();
+                            if t.file_size > 0 {
+                                t.downloaded_bytes = t.file_size;
+                            }
+                        }
+                        self.handle_task_finished(&task_id).await;
+                        break;
+                    } else if status_str == "error" {
+                        let msg = st["errorMessage"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("BitTorrent transfer error")
+                            .to_string();
+                        if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                            t.status = TaskStatus::Error;
+                            t.error_message = msg;
+                            t.speed_bps = 0.0;
+                            t.upload_speed_bps = 0.0;
+                        }
+                        break;
+                    }
+                }
+                Err(e) => {
+                    if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                        t.status = TaskStatus::Error;
+                        t.error_message = e;
+                        t.speed_bps = 0.0;
+                        t.upload_speed_bps = 0.0;
+                    }
+                    break;
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        self.active_torrents.fetch_sub(1, Ordering::SeqCst);
+        self.save_state().await;
+        self.emit_tasks().await;
+        let mgr_idle = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            mgr_idle.shutdown_aria2_if_idle().await;
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2817,5 +3769,58 @@ mod tests {
         assert_eq!(DownloadManager::effective_speed_limit_kbps(0, 500), 500);
         assert_eq!(DownloadManager::effective_speed_limit_kbps(2048, 500), 500);
         assert_eq!(DownloadManager::effective_speed_limit_kbps(500, 2048), 500);
+    }
+
+    #[test]
+    fn test_is_playlist_url() {
+        assert!(DownloadManager::is_playlist_url("https://www.youtube.com/playlist?list=PL123456"));
+        assert!(DownloadManager::is_playlist_url("https://www.youtube.com/watch?v=abc&list=PLxyz"));
+        assert!(DownloadManager::is_playlist_url("https://soundcloud.com/user/sets/chill"));
+        // YouTube auto-Mix RD lists should NOT trigger playlist mode
+        assert!(!DownloadManager::is_playlist_url("https://www.youtube.com/watch?v=abc&list=RDabc123"));
+        assert!(!DownloadManager::is_playlist_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn test_build_yt_dlp_args_pro_features() {
+        let base = Path::new("C:\\Downloads\\FalconDM");
+        let opts = MediaOptions {
+            download_playlist: true,
+            playlist_items: "1-3,5".to_string(),
+            playlist_title: "Rust Tutorial Series".to_string(),
+            subtitles_enabled: true,
+            subtitle_langs: "en,bn".to_string(),
+            include_auto_subs: true,
+            embed_subtitles: true,
+            embed_thumbnail: true,
+            embed_metadata: true,
+            container: "mkv".to_string(),
+            audio_lang: "en".to_string(),
+            clip_start: "0:15".to_string(),
+            clip_end: "1:30".to_string(),
+        };
+        let (args, dir) = DownloadManager::build_yt_dlp_args(
+            "https://www.youtube.com/playlist?list=PL123",
+            base,
+            "bestvideo[height<=1080]+bestaudio/best",
+            Some(&opts),
+            Some(Path::new("C:\\bin")),
+            "",
+            None,
+        );
+        assert!(dir.to_string_lossy().contains("Rust Tutorial Series"));
+        assert!(args.contains(&"--yes-playlist".to_string()));
+        assert!(args.contains(&"--playlist-items".to_string()));
+        assert!(args.contains(&"1-3,5".to_string()));
+        assert!(args.contains(&"--write-subs".to_string()));
+        assert!(args.contains(&"--write-auto-subs".to_string()));
+        assert!(args.contains(&"en,bn".to_string()));
+        assert!(args.contains(&"--embed-subs".to_string()));
+        assert!(args.contains(&"--embed-thumbnail".to_string()));
+        assert!(args.contains(&"--embed-metadata".to_string()));
+        assert!(args.contains(&"--embed-chapters".to_string()));
+        assert!(args.contains(&"mkv".to_string()));
+        assert!(args.contains(&"*0:15-1:30".to_string()));
+        assert!(args.contains(&"--force-keyframes-at-cuts".to_string()));
     }
 }

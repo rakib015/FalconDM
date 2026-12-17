@@ -68,7 +68,7 @@ async fn download_post_handler(
         .suggested_dir_for_page(payload.page_title.as_deref(), payload.filename.as_deref())
         .await;
     match mgr
-        .add_download(payload.url, payload.filename, auto_dir, None, payload.format_id, Some(payload.headers))
+        .add_download(payload.url, payload.filename, auto_dir, None, payload.format_id, Some(payload.headers), None, None)
         .await
     {
         Ok(task) => {
@@ -96,7 +96,7 @@ async fn api_add_handler(
     Json(payload): Json<RemoteAddPayload>,
 ) -> Json<Value> {
     match mgr
-        .add_download(payload.url, payload.filename, payload.save_dir, None, None, None)
+        .add_download(payload.url, payload.filename, payload.save_dir, None, None, None, None, None)
         .await
     {
         Ok(task) => Json(json!({ "success": true, "task_id": task.task_id })),
@@ -199,7 +199,7 @@ async fn aria2_jsonrpc_handler(
             if url.is_empty() {
                 return Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 1, "message": "Missing URI" } }));
             }
-            match mgr.add_download(url, out_name, save_dir, None, None, None).await {
+            match mgr.add_download(url, out_name, save_dir, None, None, None, None, None).await {
                 Ok(task) => json!(task.task_id),
                 Err(e) => return Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 1, "message": e } })),
             }

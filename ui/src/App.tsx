@@ -25,8 +25,54 @@ import {
   BarChart3,
   Globe,
   Upload,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
-import type { AppSettings, DownloadTask, MediaProbeResult, SiteRule, UpdateInfo } from "./types";
+import type {
+  AppSettings,
+  DownloadTask,
+  EngineStatus,
+  MediaOptions,
+  MediaProbeResult,
+  SiteRule,
+  TorrentProbeResult,
+  UpdateInfo,
+} from "./types";
+
+function defaultMediaOptions(): MediaOptions {
+  return {
+    download_playlist: false,
+    playlist_items: "",
+    playlist_title: "",
+    subtitles_enabled: false,
+    subtitle_langs: "en",
+    include_auto_subs: true,
+    embed_subtitles: true,
+    embed_thumbnail: true,
+    embed_metadata: true,
+    container: "",
+    audio_lang: "",
+    clip_start: "",
+    clip_end: "",
+  };
+}
+
+function isTorrentSource(s: string): boolean {
+  const lower = s.trim().toLowerCase();
+  if (lower.startsWith("magnet:?")) return true;
+  const noQuery = lower.split("?")[0].split("#")[0];
+  return noQuery.endsWith(".torrent");
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -81,6 +127,10 @@ function isMediaEngineError(msg?: string): boolean {
   return /media engine|yt-dlp|ffmpeg|antivirus/i.test(msg || "");
 }
 
+function isBitTorrentEngineError(msg?: string): boolean {
+  return /aria2|torrent engine/i.test(msg || "");
+}
+
 export default function App() {
   const isPopupMode = useMemo(
     () => new URLSearchParams(window.location.search).get("mode") === "popup",
@@ -102,8 +152,13 @@ export default function App() {
   const [mediaUrl, setMediaUrl] = useState("");
   const [mediaProbe, setMediaProbe] = useState<MediaProbeResult | null>(null);
   const [mediaProbing, setMediaProbing] = useState(false);
+  const [mediaOpts, setMediaOpts] = useState<MediaOptions>(() => defaultMediaOptions());
+  const [mediaShowAdv, setMediaShowAdv] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus | null>(null);
+  const [repairingTorrent, setRepairingTorrent] = useState(false);
+  const [repairTorrentStatus, setRepairTorrentStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [showStats, setShowStats] = useState(false);
   const [localIp, setLocalIp] = useState("127.0.0.1");
   const [ruleDomain, setRuleDomain] = useState("");
@@ -176,8 +231,13 @@ export default function App() {
     formatId: string;
     connections: number;
     isMedia: boolean;
+    isTorrent: boolean;
     probing: boolean;
     probe: MediaProbeResult | null;
+    mediaOpts: MediaOptions;
+    showAdv: boolean;
+    torrentProbe: TorrentProbeResult | null;
+    selectedFiles: number[];
     headers?: Record<string, string>;
   } | null>(null);
   const [activePopupTaskId, setActivePopupTaskId] = useState<string | null>(null);
@@ -229,11 +289,13 @@ export default function App() {
       filename?: string;
       format_id?: string;
       is_media?: boolean;
+      is_torrent?: boolean;
       page_title?: string;
       suggested_dir?: string;
       headers?: Record<string, string>;
     }) => {
-      const isMedia = Boolean(p.is_media);
+      const isTor = Boolean(p.is_torrent) || isTorrentSource(p.url);
+      const isMedia = !isTor && Boolean(p.is_media);
       const defaultFmt =
         p.format_id && p.format_id.trim()
           ? p.format_id
@@ -255,8 +317,13 @@ export default function App() {
         formatId: defaultFmt,
         connections: settings?.default_threads || 16,
         isMedia,
-        probing: isMedia,
+        isTorrent: isTor,
+        probing: isMedia || isTor,
         probe: null,
+        mediaOpts: defaultMediaOptions(),
+        showAdv: false,
+        torrentProbe: null,
+        selectedFiles: [],
         headers: p.headers,
       });
 
@@ -274,13 +341,34 @@ export default function App() {
         })
         .catch(() => {});
 
-      if (isMedia) {
+      if (isTor) {
+        invoke<TorrentProbeResult>("probe_torrent", { source: p.url, base64Data: null })
+          .then((res) => {
+            setConfirmPrompt((prev) => {
+              if (!prev || prev.url !== p.url) return prev;
+              return {
+                ...prev,
+                probing: false,
+                torrentProbe: res,
+                filename: res.name || prev.filename,
+                selectedFiles: (res.files || []).map((f) => f.index),
+              };
+            });
+          })
+          .catch(() => {
+            setConfirmPrompt((prev) =>
+              prev && prev.url === p.url ? { ...prev, probing: false } : prev
+            );
+          });
+      } else if (isMedia) {
         invoke<MediaProbeResult>("probe_media", { url: p.url })
           .then((res) => {
             setConfirmPrompt((prev) => {
               if (!prev || prev.url !== p.url) return prev;
-              const nextFilename =
-                res.title && res.title !== "Video / Media Stream"
+              const isPl = Boolean(res.is_playlist);
+              const nextFilename = isPl
+                ? res.playlist_title || res.title || prev.filename
+                : res.title && res.title !== "Video / Media Stream"
                   ? `${res.title}.mp4`
                   : prev.filename;
               let nextSaveDir = prev.saveDir;
@@ -297,6 +385,12 @@ export default function App() {
                 filename: nextFilename,
                 saveDir: nextSaveDir,
                 pageTitle: nextPageTitle,
+                showAdv: isPl ? true : prev.showAdv,
+                mediaOpts: {
+                  ...prev.mediaOpts,
+                  download_playlist: isPl,
+                  playlist_title: res.playlist_title || res.title || "",
+                },
               };
             });
           })
@@ -386,6 +480,7 @@ export default function App() {
       Audio: tasks.filter((t) => t.category === "Audio").length,
       Compressed: tasks.filter((t) => t.category === "Compressed").length,
       Program: tasks.filter((t) => t.category === "Program").length,
+      Torrent: tasks.filter((t) => t.category === "Torrent" || t.is_torrent).length,
     };
   }, [tasks]);
 
@@ -395,6 +490,7 @@ export default function App() {
       if (filter === "Completed" && t.status !== "Completed") return false;
       if (filter === "Paused" && t.status !== "Paused") return false;
       if (filter === "Error" && t.status !== "Error") return false;
+      if (filter === "Torrent" && t.category !== "Torrent" && !t.is_torrent) return false;
       if (["Video", "Audio", "Compressed", "Program"].includes(filter) && t.category !== filter) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -469,11 +565,63 @@ export default function App() {
     };
   }, [speedHistory]);
 
+  const openTorrentConfirmPrompt = async (source: string, base64Data?: string | null) => {
+    const fallbackDir = settings?.default_download_dir || "";
+    setConfirmPrompt({
+      url: source,
+      filename: source.startsWith("magnet:") ? "Magnet Download" : source.split(/[\\/]/).pop() || "Torrent",
+      saveDir: fallbackDir,
+      formatId: "",
+      connections: settings?.default_threads || 16,
+      isMedia: false,
+      isTorrent: true,
+      probing: true,
+      probe: null,
+      mediaOpts: defaultMediaOptions(),
+      showAdv: false,
+      torrentProbe: null,
+      selectedFiles: [],
+    });
+    try {
+      const res = await invoke<TorrentProbeResult>("probe_torrent", {
+        source,
+        base64Data: base64Data || null,
+      });
+      setConfirmPrompt((prev) =>
+        prev && prev.url === source
+          ? {
+              ...prev,
+              probing: false,
+              torrentProbe: res,
+              filename: res.name || prev.filename,
+              selectedFiles: (res.files || []).map((f) => f.index),
+            }
+          : prev
+      );
+    } catch {
+      setConfirmPrompt((prev) =>
+        prev && prev.url === source ? { ...prev, probing: false } : prev
+      );
+    }
+  };
+
   const handleAddSubmit = async () => {
     const raw = addInput.trim();
     if (!raw) return;
+    if (isTorrentSource(raw) && !raw.includes("\n")) {
+      setAddInput("");
+      setShowAdd(false);
+      await openTorrentConfirmPrompt(raw, null);
+      return;
+    }
     const urls = await invoke<string[]>("extract_batch_urls", { input: raw, extFilter: null });
     const targets = urls.length > 0 ? urls : [raw];
+    if (targets.length === 1 && isTorrentSource(targets[0])) {
+      setAddInput("");
+      setShowAdd(false);
+      await openTorrentConfirmPrompt(targets[0], null);
+      return;
+    }
     for (const u of targets) {
       await invoke("add_download", {
         url: u,
@@ -481,6 +629,9 @@ export default function App() {
         saveDir: null,
         connections: addConnections,
         formatId: null,
+        headers: null,
+        mediaOptions: null,
+        selectedFiles: null,
       });
     }
     setAddInput("");
@@ -493,6 +644,13 @@ export default function App() {
     try {
       const res = await invoke<MediaProbeResult>("probe_media", { url: mediaUrl.trim() });
       setMediaProbe(res);
+      const isPl = Boolean(res.is_playlist);
+      setMediaOpts({
+        ...defaultMediaOptions(),
+        download_playlist: isPl,
+        playlist_title: res.playlist_title || res.title || "",
+      });
+      setMediaShowAdv(isPl);
     } finally {
       setMediaProbing(false);
     }
@@ -502,14 +660,19 @@ export default function App() {
     if (!mediaUrl.trim()) return;
     await invoke("add_download", {
       url: mediaUrl.trim(),
-      filename: mediaProbe?.title || null,
+      filename: mediaProbe?.playlist_title || mediaProbe?.title || null,
       saveDir: null,
       connections: null,
       formatId,
+      headers: null,
+      mediaOptions: mediaOpts,
+      selectedFiles: null,
     });
     setShowMedia(false);
     setMediaUrl("");
     setMediaProbe(null);
+    setMediaOpts(defaultMediaOptions());
+    setMediaShowAdv(false);
   };
 
   const handleManualUpdateCheck = async () => {
@@ -536,134 +699,535 @@ export default function App() {
     }
   };
 
+  const handleRepairTorrentEngine = async (taskId?: string | null) => {
+    if (repairingTorrent) return;
+    setRepairingTorrent(true);
+    setRepairTorrentStatus(null);
+    try {
+      const msg = await invoke<string>("repair_torrent_engine", { taskId: taskId || null });
+      setRepairTorrentStatus({ ok: true, text: msg });
+      invoke<EngineStatus>("get_engine_status").then(setEngineStatus).catch(() => {});
+      if (taskId) {
+        await invoke("resume_task", { taskId }).catch(() => {});
+      }
+    } catch (e) {
+      setRepairTorrentStatus({ ok: false, text: String(e) });
+    } finally {
+      setRepairingTorrent(false);
+    }
+  };
+
+  const renderAdvancedMediaDrawer = (
+    probe: MediaProbeResult | null,
+    opts: MediaOptions,
+    setOpts: (next: MediaOptions) => void,
+    expanded: boolean,
+    setExpanded: (v: boolean) => void
+  ) => {
+    const subChoices =
+      probe?.subtitles && probe.subtitles.length > 0
+        ? probe.subtitles
+        : [
+            { lang: "en", label: "English", auto: false },
+            { lang: "bn", label: "Bangla", auto: false },
+            { lang: "hi", label: "Hindi", auto: false },
+            { lang: "es", label: "Spanish", auto: false },
+          ];
+    const entries = probe?.entries || [];
+    const parsedItems = new Set<number>();
+    if (opts.playlist_items.trim()) {
+      for (const part of opts.playlist_items.split(",")) {
+        const tr = part.trim();
+        if (tr.includes("-")) {
+          const [a, b] = tr.split("-").map((x) => parseInt(x.trim(), 10));
+          if (!isNaN(a) && !isNaN(b)) {
+            for (let k = Math.min(a, b); k <= Math.max(a, b); k++) parsedItems.add(k);
+          }
+        } else {
+          const n = parseInt(tr, 10);
+          if (!isNaN(n)) parsedItems.add(n);
+        }
+      }
+    } else if (entries.length > 0) {
+      entries.forEach((e) => parsedItems.add(e.index));
+    }
+
+    const updateSelectedIndices = (nextSet: Set<number>) => {
+      if (entries.length > 0 && nextSet.size === entries.length) {
+        setOpts({ ...opts, playlist_items: "" });
+      } else {
+        const sorted = Array.from(nextSet).sort((a, b) => a - b);
+        setOpts({ ...opts, playlist_items: sorted.join(",") });
+      }
+    };
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <button
+          type="button"
+          className="adv-toggle"
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span>
+            Advanced Media Options
+            {probe?.is_playlist ? ` • Playlist (${probe.playlist_count || entries.length})` : ""}
+          </span>
+          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+
+        {expanded && (
+          <div className="adv-drawer">
+            {probe?.is_playlist && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={opts.download_playlist}
+                      onChange={(e) =>
+                        setOpts({
+                          ...opts,
+                          download_playlist: e.target.checked,
+                          playlist_title: opts.playlist_title || probe.playlist_title || probe.title || "Playlist",
+                        })
+                      }
+                    />
+                    Download Playlist into folder ({probe.playlist_count || entries.length} items)
+                  </label>
+                  {entries.length > 0 && opts.download_playlist && (
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "2px 7px", fontSize: 10 }}
+                        onClick={() => setOpts({ ...opts, playlist_items: "" })}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "2px 7px", fontSize: 10 }}
+                        onClick={() => setOpts({ ...opts, playlist_items: "1" })}
+                      >
+                        First Only
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {opts.download_playlist && (
+                  <>
+                    <input
+                      className="input"
+                      style={{ padding: "5px 9px", fontSize: 11.5 }}
+                      placeholder="Playlist items range (e.g. 1-5, 8 — blank = all)"
+                      value={opts.playlist_items}
+                      onChange={(e) => setOpts({ ...opts, playlist_items: e.target.value })}
+                    />
+                    {entries.length > 0 && (
+                      <div className="checklist-box">
+                        {entries.slice(0, 80).map((entry) => {
+                          const checked = parsedItems.has(entry.index);
+                          return (
+                            <label key={`${entry.index}-${entry.id}`} className="checklist-row">
+                              <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const next = new Set(parsedItems);
+                                    if (e.target.checked) next.add(entry.index);
+                                    else next.delete(entry.index);
+                                    updateSelectedIndices(next);
+                                  }}
+                                />
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  #{entry.index} {entry.title}
+                                </span>
+                              </span>
+                              {entry.duration && (
+                                <span style={{ color: "var(--text-secondary)", fontSize: 10.5, flexShrink: 0 }}>
+                                  {entry.duration}
+                                </span>
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <div style={{ fontSize: 11.5 }}>
+              <span style={{ color: "var(--text-secondary)" }}>Output Container:</span>
+              <div className="seg-pills" style={{ marginTop: 4 }}>
+                {[
+                  { label: "Auto", val: "" },
+                  { label: "MP4", val: "mp4" },
+                  { label: "MKV", val: "mkv" },
+                  { label: "MP3", val: "mp3" },
+                  { label: "M4A", val: "m4a" },
+                ].map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    className={`seg-pill-btn ${opts.container === c.val ? "active" : ""}`}
+                    style={{ padding: "5px 6px", fontSize: 11 }}
+                    onClick={() => setOpts({ ...opts, container: c.val })}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {probe?.audio_tracks && probe.audio_tracks.length > 0 && (
+              <label style={{ fontSize: 11.5 }}>
+                Audio Track Language:
+                <select
+                  className="input"
+                  style={{ marginTop: 3, padding: "6px 9px", fontSize: 11.5 }}
+                  value={opts.audio_lang}
+                  onChange={(e) => setOpts({ ...opts, audio_lang: e.target.value })}
+                >
+                  <option value="">Default Audio Track</option>
+                  {probe.audio_tracks.map((tr) => (
+                    <option key={tr.format_id || tr.lang} value={tr.lang}>
+                      {tr.label} {tr.abr ? `(${tr.abr}kbps)` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={opts.subtitles_enabled}
+                  onChange={(e) => setOpts({ ...opts, subtitles_enabled: e.target.checked })}
+                />
+                Download Subtitles
+              </label>
+              {opts.subtitles_enabled && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", paddingLeft: 18 }}>
+                  <select
+                    className="input"
+                    style={{ flex: 1, minWidth: 130, padding: "5px 8px", fontSize: 11.5 }}
+                    value={opts.subtitle_langs}
+                    onChange={(e) => setOpts({ ...opts, subtitle_langs: e.target.value })}
+                  >
+                    <option value="all">All Available</option>
+                    {subChoices.map((s) => (
+                      <option key={s.lang} value={s.lang}>
+                        {s.label} ({s.lang})
+                      </option>
+                    ))}
+                  </select>
+                  <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+                    <input
+                      type="checkbox"
+                      checked={opts.include_auto_subs}
+                      onChange={(e) => setOpts({ ...opts, include_auto_subs: e.target.checked })}
+                    />
+                    Auto-subs
+                  </label>
+                  <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+                    <input
+                      type="checkbox"
+                      checked={opts.embed_subtitles}
+                      onChange={(e) => setOpts({ ...opts, embed_subtitles: e.target.checked })}
+                    />
+                    Embed (else .srt)
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={opts.embed_thumbnail}
+                  onChange={(e) => setOpts({ ...opts, embed_thumbnail: e.target.checked })}
+                />
+                Embed Cover Thumbnail
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={opts.embed_metadata}
+                  onChange={(e) => setOpts({ ...opts, embed_metadata: e.target.checked })}
+                />
+                Embed Metadata &amp; Chapters
+              </label>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <span style={{ fontSize: 11.5, color: "var(--text-secondary)", minWidth: 66 }}>Clip Trim:</span>
+              <input
+                className="input"
+                style={{ flex: 1, padding: "5px 8px", fontSize: 11.5 }}
+                placeholder="Start (e.g. 0:15)"
+                value={opts.clip_start}
+                onChange={(e) => setOpts({ ...opts, clip_start: e.target.value })}
+              />
+              <span style={{ color: "var(--text-secondary)", fontSize: 11 }}>to</span>
+              <input
+                className="input"
+                style={{ flex: 1, padding: "5px 8px", fontSize: 11.5 }}
+                placeholder="End (e.g. 1:30)"
+                value={opts.clip_end}
+                onChange={(e) => setOpts({ ...opts, clip_end: e.target.value })}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderConfirmPromptBody = (isStandalone: boolean) => {
+    if (!confirmPrompt) return null;
+    const tp = confirmPrompt.torrentProbe;
+    const selectedSet = new Set(confirmPrompt.selectedFiles || []);
+    const selectedBytes =
+      tp && tp.files.length > 0
+        ? tp.files.filter((f) => selectedSet.has(f.index)).reduce((acc, f) => acc + f.size, 0)
+        : 0;
+
+    const closeConfirm = () => {
+      setConfirmPrompt(null);
+      if (isStandalone) invoke("window_close").catch(() => {});
+    };
+
+    const startConfirm = async () => {
+      const cp = confirmPrompt;
+      setConfirmPrompt(null);
+      const targetUrl = cp.isTorrent && cp.torrentProbe?.torrent_path ? cp.torrentProbe.torrent_path : cp.url;
+      const selFiles =
+        cp.isTorrent && cp.torrentProbe && cp.torrentProbe.files.length > 0 && cp.selectedFiles.length > 0
+          ? cp.selectedFiles
+          : null;
+      const created = await invoke<DownloadTask>("add_download", {
+        url: targetUrl,
+        filename: cp.filename.trim() || null,
+        saveDir: cp.saveDir.trim() || null,
+        connections: cp.connections,
+        formatId: cp.isMedia ? cp.formatId : null,
+        headers: cp.headers || null,
+        mediaOptions: cp.isMedia ? cp.mediaOpts : null,
+        selectedFiles: selFiles,
+      }).catch(() => null);
+      if (created?.task_id) {
+        setTasks((prev) => [created, ...prev.filter((t) => t.task_id !== created.task_id)]);
+        setSelectedId(created.task_id);
+        setActivePopupTaskId(created.task_id);
+      }
+    };
+
+    return (
+      <>
+        <div className="popup-header" {...(isStandalone ? { "data-tauri-drag-region": true } : {})}>
+          <div className="popup-title-row" {...(isStandalone ? { "data-tauri-drag-region": true } : {})}>
+            <span className="popup-file-chip">
+              {confirmPrompt.isTorrent
+                ? "TORR"
+                : (confirmPrompt.filename.split(".").pop() || (confirmPrompt.isMedia ? "MP4" : "FILE"))
+                    .toUpperCase()
+                    .slice(0, 5)}
+            </span>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>
+              {confirmPrompt.isTorrent ? "BitTorrent Download" : "Download Confirmation"}
+            </span>
+          </div>
+          <button className="icon-mini" onClick={closeConfirm}><X size={13} /></button>
+        </div>
+
+        <div className="popup-url-box" title={confirmPrompt.url}>{confirmPrompt.url}</div>
+
+        <label style={{ fontSize: 12 }}>
+          File Name:
+          <input
+            className="input"
+            style={{ marginTop: 4 }}
+            placeholder={confirmPrompt.probing ? "Fetching metadata..." : "Auto-detected filename"}
+            value={confirmPrompt.filename}
+            onChange={(e) => setConfirmPrompt({ ...confirmPrompt, filename: e.target.value })}
+          />
+        </label>
+
+        <label style={{ fontSize: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>Save To Folder:</span>
+            {confirmPrompt.pageTitle && (
+              <span style={{ fontSize: 10.5, color: "var(--accent)", fontWeight: 600 }}>
+                Auto-named from page
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+            <input
+              className="input"
+              value={confirmPrompt.saveDir}
+              onChange={(e) => setConfirmPrompt({ ...confirmPrompt, saveDir: e.target.value })}
+            />
+            <button
+              className="btn"
+              onClick={async () => {
+                const picked = await invoke<string | null>("pick_folder", {
+                  initialDir: confirmPrompt.saveDir || null,
+                }).catch(() => null);
+                if (picked) {
+                  setConfirmPrompt({ ...confirmPrompt, saveDir: picked });
+                }
+              }}
+            >
+              Browse...
+            </button>
+          </div>
+        </label>
+
+        {confirmPrompt.isTorrent ? (
+          <div className="adv-drawer">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11.5 }}>
+              <span style={{ fontWeight: 700 }}>
+                {confirmPrompt.probing
+                  ? "Resolving torrent metadata..."
+                  : tp?.error
+                    ? tp.error
+                    : tp && tp.files.length > 0
+                      ? `${selectedSet.size}/${tp.files.length} files selected • ${formatBytes(selectedBytes)}`
+                      : `Magnet Transfer • ${tp?.trackers?.length || 0} trackers`}
+              </span>
+              {tp && tp.files.length > 1 && (
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() =>
+                      setConfirmPrompt({
+                        ...confirmPrompt,
+                        selectedFiles: tp.files.map((f) => f.index),
+                      })
+                    }
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: "2px 7px", fontSize: 10 }}
+                    onClick={() => setConfirmPrompt({ ...confirmPrompt, selectedFiles: [] })}
+                  >
+                    None
+                  </button>
+                </div>
+              )}
+            </div>
+            {tp && tp.files.length > 0 && (
+              <div className="checklist-box">
+                {tp.files.map((f) => {
+                  const checked = selectedSet.has(f.index);
+                  return (
+                    <label key={f.index} className="checklist-row">
+                      <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = new Set(confirmPrompt.selectedFiles || []);
+                            if (e.target.checked) next.add(f.index);
+                            else next.delete(f.index);
+                            setConfirmPrompt({
+                              ...confirmPrompt,
+                              selectedFiles: Array.from(next).sort((a, b) => a - b),
+                            });
+                          }}
+                        />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {f.path}
+                        </span>
+                      </span>
+                      <span style={{ color: "var(--text-secondary)", fontSize: 10.5, flexShrink: 0 }}>
+                        {formatBytes(f.size)}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : confirmPrompt.isMedia ? (
+          <>
+            <label style={{ fontSize: 12 }}>
+              Quality / Format {confirmPrompt.probing ? "(Probing stream...)" : ""}:
+              <select
+                className="input"
+                style={{ marginTop: 4 }}
+                value={confirmPrompt.formatId}
+                onChange={(e) => setConfirmPrompt({ ...confirmPrompt, formatId: e.target.value })}
+              >
+                {(confirmPrompt.probe?.formats?.length
+                  ? confirmPrompt.probe.formats
+                  : [
+                      { format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best", label: "Best Available Quality (Auto MP4)", ext: "mp4" },
+                      { format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]", label: "1080p Full HD (MP4)", ext: "mp4" },
+                      { format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]", label: "720p HD (MP4)", ext: "mp4" },
+                      { format_id: "bestaudio/best", label: "Audio Only (320kbps MP3)", ext: "mp3" },
+                    ]
+                ).map((f) => (
+                  <option key={f.format_id} value={f.format_id}>
+                    {f.label} ({f.ext.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {renderAdvancedMediaDrawer(
+              confirmPrompt.probe,
+              confirmPrompt.mediaOpts,
+              (next) => setConfirmPrompt({ ...confirmPrompt, mediaOpts: next }),
+              confirmPrompt.showAdv,
+              (v) => setConfirmPrompt({ ...confirmPrompt, showAdv: v })
+            )}
+          </>
+        ) : (
+          <div style={{ fontSize: 12 }}>
+            <span style={{ color: "var(--text-secondary)" }}>Connections:</span>
+            <div className="seg-pills">
+              {[1, 4, 8, 16, 32].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`seg-pill-btn ${confirmPrompt.connections === n ? "active" : ""}`}
+                  onClick={() => setConfirmPrompt({ ...confirmPrompt, connections: n })}
+                >
+                  {n} {n === 1 ? "Stream" : "Streams"}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+          <button className="btn" onClick={closeConfirm}>Cancel</button>
+          <button className="btn btn-primary" onClick={startConfirm}>
+            Start Download
+          </button>
+        </div>
+      </>
+    );
+  };
+
   if (isPopupMode) {
     const pt = activePopupTaskId ? tasks.find((t) => t.task_id === activePopupTaskId) : null;
     return (
       <div className="app-shell" style={{ padding: 18, justifyContent: "space-between", gap: 12, borderRadius: 0, overflowY: "auto" }}>
         {confirmPrompt ? (
-          <>
-            <div className="popup-header" data-tauri-drag-region>
-              <div className="popup-title-row" data-tauri-drag-region>
-                <span className="popup-file-chip">
-                  {(confirmPrompt.filename.split(".").pop() || (confirmPrompt.isMedia ? "MP4" : "FILE")).toUpperCase().slice(0, 5)}
-                </span>
-                <span style={{ fontWeight: 700, fontSize: 15 }}>Download Confirmation</span>
-              </div>
-              <button className="icon-mini" onClick={() => { setConfirmPrompt(null); invoke("window_close"); }}><X size={13} /></button>
-            </div>
-
-            <div className="popup-url-box" title={confirmPrompt.url}>{confirmPrompt.url}</div>
-
-            <label style={{ fontSize: 12 }}>
-              File Name:
-              <input
-                className="input"
-                style={{ marginTop: 4 }}
-                placeholder={confirmPrompt.probing ? "Fetching title..." : "Auto-detected filename"}
-                value={confirmPrompt.filename}
-                onChange={(e) => setConfirmPrompt({ ...confirmPrompt, filename: e.target.value })}
-              />
-            </label>
-
-            <label style={{ fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>Save To Folder:</span>
-                {confirmPrompt.pageTitle && (
-                  <span style={{ fontSize: 10.5, color: "var(--accent)", fontWeight: 600 }}>
-                    Auto-named from page
-                  </span>
-                )}
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                <input
-                  className="input"
-                  value={confirmPrompt.saveDir}
-                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, saveDir: e.target.value })}
-                />
-                <button
-                  className="btn"
-                  onClick={async () => {
-                    const picked = await invoke<string | null>("pick_folder", {
-                      initialDir: confirmPrompt.saveDir || null,
-                    }).catch(() => null);
-                    if (picked) {
-                      setConfirmPrompt({ ...confirmPrompt, saveDir: picked });
-                    }
-                  }}
-                >
-                  Browse...
-                </button>
-              </div>
-            </label>
-
-            {confirmPrompt.isMedia ? (
-              <label style={{ fontSize: 12 }}>
-                Quality / Format {confirmPrompt.probing ? "(Probing stream...)" : ""}:
-                <select
-                  className="input"
-                  style={{ marginTop: 4 }}
-                  value={confirmPrompt.formatId}
-                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, formatId: e.target.value })}
-                >
-                  {(confirmPrompt.probe?.formats?.length
-                    ? confirmPrompt.probe.formats
-                    : [
-                        { format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best", label: "Best Available Quality (Auto MP4)", ext: "mp4" },
-                        { format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]", label: "1080p Full HD (MP4)", ext: "mp4" },
-                        { format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]", label: "720p HD (MP4)", ext: "mp4" },
-                        { format_id: "bestaudio/best", label: "Audio Only (320kbps MP3)", ext: "mp3" },
-                      ]
-                  ).map((f) => (
-                    <option key={f.format_id} value={f.format_id}>
-                      {f.label} ({f.ext.toUpperCase()})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <div style={{ fontSize: 12 }}>
-                <span style={{ color: "var(--text-secondary)" }}>Connections:</span>
-                <div className="seg-pills">
-                  {[1, 4, 8, 16, 32].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      className={`seg-pill-btn ${confirmPrompt.connections === n ? "active" : ""}`}
-                      onClick={() => setConfirmPrompt({ ...confirmPrompt, connections: n })}
-                    >
-                      {n} {n === 1 ? "Stream" : "Streams"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              <button className="btn" onClick={() => { setConfirmPrompt(null); invoke("window_close"); }}>Cancel</button>
-              <button
-                className="btn btn-primary"
-                onClick={async () => {
-                  const cp = confirmPrompt;
-                  setConfirmPrompt(null);
-                  const created = await invoke<DownloadTask>("add_download", {
-                    url: cp.url,
-                    filename: cp.filename.trim() || null,
-                    saveDir: cp.saveDir.trim() || null,
-                    connections: cp.connections,
-                    formatId: cp.isMedia ? cp.formatId : null,
-                    headers: cp.headers || null,
-                  }).catch(() => null);
-                  if (created?.task_id) {
-                    setTasks((prev) => [created, ...prev.filter((t) => t.task_id !== created.task_id)]);
-                    setSelectedId(created.task_id);
-                    setActivePopupTaskId(created.task_id);
-                  }
-                }}
-              >
-                Start Download
-              </button>
-            </div>
-          </>
+          renderConfirmPromptBody(true)
         ) : pt ? (
           <>
             <div className="popup-header" data-tauri-drag-region>
@@ -808,7 +1372,12 @@ export default function App() {
         }
         if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           const f = e.dataTransfer.files[0];
-          if (f.name.toLowerCase().endsWith(".txt")) {
+          const lowerName = f.name.toLowerCase();
+          if (lowerName.endsWith(".torrent")) {
+            const buf = await f.arrayBuffer();
+            const b64 = arrayBufferToBase64(buf);
+            await openTorrentConfirmPrompt(f.name, b64);
+          } else if (lowerName.endsWith(".txt")) {
             const content = await f.text();
             if (content.trim()) {
               setAddInput(content.trim());
@@ -823,7 +1392,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <img src="/icon.png" alt="FalconDM" style={{ width: 24, height: 24, borderRadius: 6 }} />
           <span>FalconDM</span>
-          <span className="ver-pill">v3.1.0 Spatial Glass</span>
+          <span className="ver-pill">v3.2.0 Spatial Glass</span>
           <span className="bridge-pill">● Bridge :9666</span>
         </div>
 
@@ -865,6 +1434,7 @@ export default function App() {
             { id: "Audio", label: "Audio", count: counts.Audio },
             { id: "Compressed", label: "Archives", count: counts.Compressed },
             { id: "Program", label: "Programs", count: counts.Program },
+            { id: "Torrent", label: "Torrents", count: counts.Torrent },
           ].map((item) => (
             <div
               key={item.id}
@@ -993,6 +1563,7 @@ export default function App() {
                 className="btn"
                 onClick={() => {
                   invoke<string>("get_local_ip").then(setLocalIp).catch(() => {});
+                  invoke<EngineStatus>("get_engine_status").then(setEngineStatus).catch(() => {});
                   setShowSettings(true);
                 }}
                 title="Settings"
@@ -1072,7 +1643,7 @@ export default function App() {
                 </div>
               </div>
               <div style={{ fontSize: 10, color: "var(--text-secondary)" }}>
-                Bundled yt-dlp + FFmpeg ready
+                Bundled yt-dlp + FFmpeg + aria2c ready
               </div>
             </div>
 
@@ -1093,6 +1664,9 @@ export default function App() {
                     saveDir: null,
                     connections: settings?.default_threads || 16,
                     formatId: null,
+                    headers: null,
+                    mediaOptions: null,
+                    selectedFiles: null,
                   }).catch(() => {});
                   setQuickUrl("");
                 }}
@@ -1121,8 +1695,8 @@ export default function App() {
                 <div style={{ fontSize: 16, fontWeight: 800, color: "var(--text-primary)", marginBottom: 6 }}>
                   Weightless Turbo Transfers
                 </div>
-                <div style={{ fontSize: 12.5, marginBottom: 14, maxWidth: 380, marginInline: "auto" }}>
-                  Drop a link or batch <code>.txt</code> anywhere, copy a URL for clipboard capture, or use your browser extension.
+                <div style={{ fontSize: 12.5, marginBottom: 14, maxWidth: 400, marginInline: "auto" }}>
+                  Drop a link, <code>.torrent</code>, or batch <code>.txt</code> anywhere, copy a URL for clipboard capture, or use your browser extension.
                 </div>
                 <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
                   + Add URL or Batch Links
@@ -1151,12 +1725,16 @@ export default function App() {
                     <div className="dl-top">
                       <div className="dl-left">
                         <div className={`file-badge ${isDone ? "done" : isErr ? "err" : isPaused ? "paused" : ""}`}>
-                          {extBadge(task.filename)}
+                          {task.is_torrent || task.category === "Torrent" ? "TORR" : extBadge(task.filename)}
                         </div>
                         <div style={{ minWidth: 0 }}>
                           <div className="dl-name">{task.filename}</div>
                           <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                            {isErr ? task.error_message : `${task.category} • ${task.num_connections} Connections`}
+                            {isErr
+                              ? task.error_message
+                              : task.is_torrent || task.category === "Torrent"
+                                ? `Torrent • ${task.peers || 0} peers • ${task.seeders || 0} seeds${(task.upload_speed_bps || 0) > 0 ? ` • ↑ ${formatSpeed(task.upload_speed_bps || 0, speedBits)}` : ""}`
+                                : `${task.category} • ${task.num_connections} Connections`}
                           </div>
                         </div>
                       </div>
@@ -1220,6 +1798,16 @@ export default function App() {
                                   <Wrench size={12} />
                                 </button>
                               )}
+                              {isErr && isBitTorrentEngineError(task.error_message) && (
+                                <button
+                                  className="icon-mini"
+                                  title="Repair BitTorrent engine & retry"
+                                  disabled={repairingTorrent}
+                                  onClick={() => handleRepairTorrentEngine(task.task_id)}
+                                >
+                                  <Wrench size={12} />
+                                </button>
+                              )}
                             </>
                           )}
                           <button className="icon-mini" title="Open Folder" onClick={() => invoke("open_folder", { path: task.save_path })}>
@@ -1268,6 +1856,17 @@ export default function App() {
               <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
                 Status: <strong>{selectedTask.status}</strong> • Size: {formatBytes(selectedTask.file_size)}
               </div>
+              {(selectedTask.is_torrent || selectedTask.category === "Torrent") && (
+                <div style={{ fontSize: 11, color: "var(--accent)", fontWeight: 600 }}>
+                  Swarm: {selectedTask.peers || 0} peers • {selectedTask.seeders || 0} seeders
+                  {(selectedTask.upload_speed_bps || 0) > 0
+                    ? ` • ↑ ${formatSpeed(selectedTask.upload_speed_bps || 0, speedBits)}`
+                    : ""}
+                  {selectedTask.selected_files && selectedTask.selected_files.length > 0
+                    ? ` • ${selectedTask.selected_files.length} files`
+                    : ""}
+                </div>
+              )}
               <div style={{ fontSize: 11, color: "var(--text-secondary)", wordBreak: "break-all" }}>
                 Save To: {selectedTask.save_path}
               </div>
@@ -1516,127 +2115,7 @@ export default function App() {
       {confirmPrompt && (
         <div className="modal-backdrop" onClick={() => setConfirmPrompt(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="popup-header">
-              <div className="popup-title-row">
-                <span className="popup-file-chip">
-                  {(confirmPrompt.filename.split(".").pop() || (confirmPrompt.isMedia ? "MP4" : "FILE")).toUpperCase().slice(0, 5)}
-                </span>
-                <span style={{ fontWeight: 700, fontSize: 15 }}>Download Confirmation</span>
-              </div>
-              <button className="icon-mini" onClick={() => setConfirmPrompt(null)}><X size={13} /></button>
-            </div>
-
-            <div className="popup-url-box" title={confirmPrompt.url}>{confirmPrompt.url}</div>
-
-            <label style={{ fontSize: 12 }}>
-              File Name:
-              <input
-                className="input"
-                style={{ marginTop: 4 }}
-                placeholder={confirmPrompt.probing ? "Fetching title..." : "Auto-detected filename"}
-                value={confirmPrompt.filename}
-                onChange={(e) => setConfirmPrompt({ ...confirmPrompt, filename: e.target.value })}
-              />
-            </label>
-
-            <label style={{ fontSize: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>Save To Folder:</span>
-                {confirmPrompt.pageTitle && (
-                  <span style={{ fontSize: 10.5, color: "var(--accent)", fontWeight: 600 }}>
-                    Auto-named from page
-                  </span>
-                )}
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                <input
-                  className="input"
-                  value={confirmPrompt.saveDir}
-                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, saveDir: e.target.value })}
-                />
-                <button
-                  className="btn"
-                  onClick={async () => {
-                    const picked = await invoke<string | null>("pick_folder", {
-                      initialDir: confirmPrompt.saveDir || null,
-                    }).catch(() => null);
-                    if (picked) {
-                      setConfirmPrompt({ ...confirmPrompt, saveDir: picked });
-                    }
-                  }}
-                >
-                  Browse...
-                </button>
-              </div>
-            </label>
-
-            {confirmPrompt.isMedia ? (
-              <label style={{ fontSize: 12 }}>
-                Quality / Format {confirmPrompt.probing ? "(Probing stream...)" : ""}:
-                <select
-                  className="input"
-                  style={{ marginTop: 4 }}
-                  value={confirmPrompt.formatId}
-                  onChange={(e) => setConfirmPrompt({ ...confirmPrompt, formatId: e.target.value })}
-                >
-                  {(confirmPrompt.probe?.formats?.length
-                    ? confirmPrompt.probe.formats
-                    : [
-                        { format_id: "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best", label: "Best Available Quality (Auto MP4)", ext: "mp4" },
-                        { format_id: "bestvideo[height<=1080]+bestaudio/best[height<=1080]", label: "1080p Full HD (MP4)", ext: "mp4" },
-                        { format_id: "bestvideo[height<=720]+bestaudio/best[height<=720]", label: "720p HD (MP4)", ext: "mp4" },
-                        { format_id: "bestaudio/best", label: "Audio Only (320kbps MP3)", ext: "mp3" },
-                      ]
-                  ).map((f) => (
-                    <option key={f.format_id} value={f.format_id}>
-                      {f.label} ({f.ext.toUpperCase()})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <div style={{ fontSize: 12 }}>
-                <span style={{ color: "var(--text-secondary)" }}>Connections:</span>
-                <div className="seg-pills">
-                  {[1, 4, 8, 16, 32].map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      className={`seg-pill-btn ${confirmPrompt.connections === n ? "active" : ""}`}
-                      onClick={() => setConfirmPrompt({ ...confirmPrompt, connections: n })}
-                    >
-                      {n} {n === 1 ? "Stream" : "Streams"}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-              <button className="btn" onClick={() => setConfirmPrompt(null)}>Cancel</button>
-              <button
-                className="btn btn-primary"
-                onClick={async () => {
-                  const cp = confirmPrompt;
-                  setConfirmPrompt(null);
-                  const created = await invoke<DownloadTask>("add_download", {
-                    url: cp.url,
-                    filename: cp.filename.trim() || null,
-                    saveDir: cp.saveDir.trim() || null,
-                    connections: cp.connections,
-                    formatId: cp.isMedia ? cp.formatId : null,
-                    headers: cp.headers || null,
-                  }).catch(() => null);
-                  if (created?.task_id) {
-                    setTasks((prev) => [created, ...prev.filter((t) => t.task_id !== created.task_id)]);
-                    setSelectedId(created.task_id);
-                    setActivePopupTaskId(created.task_id);
-                  }
-                }}
-              >
-                Start Download
-              </button>
-            </div>
+            {renderConfirmPromptBody(false)}
           </div>
         </div>
       )}
@@ -1777,11 +2256,11 @@ export default function App() {
             <textarea
               className="input"
               rows={4}
-              placeholder="Paste URL, thunder://, flashget://, pattern [01-10], or messy text containing multiple links..."
+              placeholder="Paste URL, magnet:?, thunder://, pattern [01-10], or multiple links..."
               value={addInput}
               onChange={(e) => setAddInput(e.target.value)}
             />
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div className="seg-pills" style={{ marginTop: 0, flex: 1 }}>
                 {[4, 8, 16, 32].map((n) => (
                   <button
@@ -1794,6 +2273,19 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  const picked = await invoke<string | null>("pick_torrent_file").catch(() => null);
+                  if (picked) {
+                    setShowAdd(false);
+                    await openTorrentConfirmPrompt(picked, null);
+                  }
+                }}
+              >
+                <Upload size={12} /> Open .torrent
+              </button>
               <button className="btn btn-primary" onClick={handleAddSubmit}>Start Download</button>
             </div>
           </div>
@@ -1824,11 +2316,19 @@ export default function App() {
                 <div style={{ fontWeight: 700, fontSize: 13 }}>{mediaProbe.title}</div>
                 <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
                   {mediaProbe.uploader} {mediaProbe.duration ? `• ${mediaProbe.duration}` : ""}
+                  {mediaProbe.is_playlist ? ` • Playlist (${mediaProbe.playlist_count || mediaProbe.entries?.length || 0} videos)` : ""}
                 </div>
+                {renderAdvancedMediaDrawer(
+                  mediaProbe,
+                  mediaOpts,
+                  setMediaOpts,
+                  mediaShowAdv,
+                  setMediaShowAdv
+                )}
                 {mediaProbe.formats.map((f) => (
                   <button key={f.format_id} className="btn" style={{ justifyContent: "space-between" }} onClick={() => handleStartMedia(f.format_id)}>
                     <span>{f.label}</span>
-                    <span className="ver-pill">{f.ext.toUpperCase()}</span>
+                    <span className="ver-pill">{(mediaOpts.container || f.ext).toUpperCase()}</span>
                   </button>
                 ))}
               </div>
@@ -1842,7 +2342,7 @@ export default function App() {
         <div className="modal-backdrop" onClick={() => setShowSettings(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.1.0 Preferences</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>FalconDM v3.2.0 Preferences</span>
               <button className="icon-mini" onClick={() => setShowSettings(false)}><X size={13} /></button>
             </div>
             <label style={{ fontSize: 12 }}>
@@ -2172,14 +2672,26 @@ export default function App() {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <span style={{ fontSize: 12 }}>Media Engine (<code>yt-dlp</code> &amp; <code>FFmpeg</code>):</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 12 }}>
+                  <span>Media Engine:</span>
+                  {engineStatus && (
+                    <>
+                      <span className={engineStatus.yt_dlp ? "status-dot-ok" : "status-dot-miss"}>
+                        yt-dlp {engineStatus.yt_dlp ? "Ready" : "Missing"}
+                      </span>
+                      <span className={engineStatus.ffmpeg ? "status-dot-ok" : "status-dot-miss"}>
+                        FFmpeg {engineStatus.ffmpeg ? "Ready" : "Missing"}
+                      </span>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="btn"
                   disabled={repairingEngine}
                   onClick={() => handleRepairMediaEngine(null)}
                 >
-                  <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair media engine"}
+                  <Wrench size={12} /> {repairingEngine ? "Repairing..." : "Repair Media"}
                 </button>
               </div>
               {repairingEngine && repairProgressText && (
@@ -2190,6 +2702,54 @@ export default function App() {
               {repairStatus && (
                 <div style={{ fontSize: 11, color: repairStatus.ok ? "#10b981" : "#f87171" }}>
                   {repairStatus.text}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 7, padding: "8px 10px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--pill-bg)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 12 }}>
+                  <span>BitTorrent Engine:</span>
+                  {engineStatus && (
+                    <span className={engineStatus.aria2c ? "status-dot-ok" : "status-dot-miss"}>
+                      aria2c {engineStatus.aria2c ? "Ready" : "Missing"}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={repairingTorrent}
+                  onClick={() => handleRepairTorrentEngine(null)}
+                >
+                  <Wrench size={12} /> {repairingTorrent ? "Repairing..." : "Repair BitTorrent"}
+                </button>
+              </div>
+              <div style={{ fontSize: 11.5 }}>
+                <span style={{ color: "var(--text-secondary)" }}>Seeding Cap After Download Completes:</span>
+                <div className="seg-pills" style={{ marginTop: 4 }}>
+                  {[
+                    { label: "Stop (0x)", val: 0 },
+                    { label: "0.5x", val: 0.5 },
+                    { label: "1.0x", val: 1.0 },
+                    { label: "2.0x", val: 2.0 },
+                    { label: "Unlimited", val: -1 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className={`seg-pill-btn ${(settings.torrent_seed_ratio ?? 0) === opt.val ? "active" : ""}`}
+                      style={{ padding: "5px 6px", fontSize: 11 }}
+                      onClick={() => setSettings({ ...settings, torrent_seed_ratio: opt.val })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {repairTorrentStatus && (
+                <div style={{ fontSize: 11, color: repairTorrentStatus.ok ? "#10b981" : "#f87171" }}>
+                  {repairTorrentStatus.text}
                 </div>
               )}
             </div>

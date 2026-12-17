@@ -61,6 +61,86 @@ pub struct SiteRule {
     pub referer: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct MediaOptions {
+    #[serde(default)]
+    pub download_playlist: bool,
+    #[serde(default)]
+    pub playlist_items: String,
+    #[serde(default)]
+    pub playlist_title: String,
+    #[serde(default)]
+    pub subtitles_enabled: bool,
+    #[serde(default)]
+    pub subtitle_langs: String,
+    #[serde(default)]
+    pub include_auto_subs: bool,
+    #[serde(default)]
+    pub embed_subtitles: bool,
+    #[serde(default)]
+    pub embed_thumbnail: bool,
+    #[serde(default)]
+    pub embed_metadata: bool,
+    #[serde(default)]
+    pub container: String,
+    #[serde(default)]
+    pub audio_lang: String,
+    #[serde(default)]
+    pub clip_start: String,
+    #[serde(default)]
+    pub clip_end: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaylistEntry {
+    pub index: usize,
+    pub id: String,
+    pub title: String,
+    pub duration: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubtitleTrack {
+    pub lang: String,
+    pub label: String,
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioTrack {
+    pub format_id: String,
+    pub lang: String,
+    pub label: String,
+    pub abr: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TorrentFileEntry {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TorrentProbeResult {
+    pub name: String,
+    pub info_hash: String,
+    pub total_size: u64,
+    pub files: Vec<TorrentFileEntry>,
+    pub trackers: Vec<String>,
+    pub is_multi_file: bool,
+    pub torrent_path: Option<String>,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineStatus {
+    pub yt_dlp: bool,
+    pub ffmpeg: bool,
+    pub aria2c: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
     pub task_id: String,
@@ -88,6 +168,18 @@ pub struct DownloadTask {
     pub headers: HashMap<String, String>,
     #[serde(default)]
     pub speed_limit_kbps: u64,
+    #[serde(default)]
+    pub media_options: Option<MediaOptions>,
+    #[serde(default)]
+    pub is_torrent: bool,
+    #[serde(default)]
+    pub peers: u32,
+    #[serde(default)]
+    pub seeders: u32,
+    #[serde(default)]
+    pub upload_speed_bps: f64,
+    #[serde(default)]
+    pub selected_files: Vec<usize>,
     pub created_at: u64,
 }
 
@@ -139,6 +231,8 @@ pub struct AppSettings {
     pub lan_remote_enabled: bool,
     #[serde(default)]
     pub site_rules: Vec<SiteRule>,
+    #[serde(default)]
+    pub torrent_seed_ratio: f64,
 }
 
 impl Default for AppSettings {
@@ -169,6 +263,7 @@ impl Default for AppSettings {
             speed_in_bits: false,
             lan_remote_enabled: false,
             site_rules: Vec::new(),
+            torrent_seed_ratio: 0.0,
         }
     }
 }
@@ -202,12 +297,39 @@ pub struct MediaProbeResult {
     pub thumbnail: String,
     pub formats: Vec<MediaFormat>,
     pub error: String,
+    #[serde(default)]
+    pub is_playlist: bool,
+    #[serde(default)]
+    pub playlist_title: String,
+    #[serde(default)]
+    pub playlist_count: usize,
+    #[serde(default)]
+    pub entries: Vec<PlaylistEntry>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrack>,
+}
+
+pub fn is_torrent_source(url_or_path: &str) -> bool {
+    let trimmed = url_or_path.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("magnet:?") {
+        return true;
+    }
+    let no_query = lower.split('?').next().unwrap_or(&lower);
+    let no_frag = no_query.split('#').next().unwrap_or(no_query);
+    no_frag.ends_with(".torrent")
 }
 
 pub fn detect_category(filename: &str, url: &str) -> String {
+    if is_torrent_source(url) {
+        return "Torrent".to_string();
+    }
     let lower = filename.to_lowercase();
     let ext = lower.rsplit('.').next().unwrap_or("");
     match ext {
+        "torrent" => "Torrent".to_string(),
         "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "m4v" => "Video".to_string(),
         "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" => "Audio".to_string(),
         "jpg" | "jpeg" | "png" | "webp" | "gif" | "svg" | "bmp" | "avif" => "Image".to_string(),

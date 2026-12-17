@@ -2,10 +2,11 @@ pub mod bridge;
 pub mod engine;
 pub mod models;
 pub mod resolvers;
+pub mod torrent;
 pub mod updater;
 
 use engine::DownloadManager;
-use models::{AppSettings, DownloadTask, MediaProbeResult, UpdateInfo};
+use models::{AppSettings, DownloadTask, EngineStatus, MediaOptions, MediaProbeResult, TorrentProbeResult, UpdateInfo};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
@@ -34,7 +35,7 @@ pub(crate) fn open_main_window(handle: &AppHandle) {
         "main",
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title("FalconDM v3.1.0")
+    .title("FalconDM v3.2.0")
     .inner_size(1180.0, 740.0)
     .min_inner_size(960.0, 620.0)
     .decorations(false)
@@ -68,8 +69,20 @@ async fn add_download(
     connections: Option<usize>,
     format_id: Option<String>,
     headers: Option<std::collections::HashMap<String, String>>,
+    media_options: Option<MediaOptions>,
+    selected_files: Option<Vec<usize>>,
 ) -> Result<DownloadTask, String> {
-    mgr.add_download(url, filename, save_dir, connections, format_id, headers).await
+    mgr.add_download(
+        url,
+        filename,
+        save_dir,
+        connections,
+        format_id,
+        headers,
+        media_options,
+        selected_files,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -151,11 +164,60 @@ async fn probe_media(
 }
 
 #[tauri::command]
+async fn probe_torrent(
+    mgr: State<'_, DownloadManager>,
+    source: String,
+    base64_data: Option<String>,
+) -> Result<TorrentProbeResult, String> {
+    Ok(mgr.probe_torrent(&source, base64_data.as_deref()).await)
+}
+
+#[tauri::command]
 async fn repair_media_engine(
     mgr: State<'_, DownloadManager>,
     task_id: Option<String>,
 ) -> Result<String, String> {
     mgr.repair_media_engine(task_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn repair_torrent_engine(
+    mgr: State<'_, DownloadManager>,
+    task_id: Option<String>,
+) -> Result<String, String> {
+    mgr.repair_torrent_engine(task_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn get_engine_status(mgr: State<'_, DownloadManager>) -> Result<EngineStatus, String> {
+    Ok(mgr.get_engine_status().await)
+}
+
+#[tauri::command]
+async fn pick_torrent_file() -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let ps = "Add-Type -AssemblyName System.Windows.Forms; \
+                  $d = New-Object System.Windows.Forms.OpenFileDialog; \
+                  $d.Filter = 'Torrent Files (*.torrent)|*.torrent|All Files (*.*)|*.*'; \
+                  $d.Title = 'Select .torrent File'; \
+                  if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }";
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-STA", "-Command", ps]);
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().await.map_err(|e| e.to_string())?;
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(path))
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(None)
+    }
 }
 
 #[tauri::command]
@@ -304,6 +366,9 @@ fn window_close(app: AppHandle, win: tauri::WebviewWindow, mgr: State<'_, Downlo
     if minimize {
         let _ = win.close();
     } else {
+        tauri::async_runtime::block_on(async {
+            mgr.shutdown_all_sidecars().await;
+        });
         ALLOW_EXIT.store(true, Ordering::SeqCst);
         app.exit(0);
     }
@@ -364,10 +429,40 @@ fn handle_native_messaging_if_invoked() -> bool {
     true
 }
 
+fn find_cli_torrent_arg() -> Option<String> {
+    std::env::args().skip(1).find(|a| {
+        let lower = a.trim().to_lowercase();
+        lower.starts_with("magnet:?")
+            || (lower.ends_with(".torrent") && Path::new(a.trim()).is_file())
+    })
+}
+
+fn forward_cli_torrent_to_running_instance(target: &str) -> bool {
+    use std::io::Write;
+    let Ok(mut stream) = std::net::TcpStream::connect("127.0.0.1:9666") else {
+        return false;
+    };
+    let payload = serde_json::json!({ "url": target }).to_string();
+    let req = format!(
+        "POST /download HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let _ = stream.write_all(req.as_bytes());
+    let _ = stream.flush();
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if handle_native_messaging_if_invoked() {
         return;
+    }
+    let cli_torrent = find_cli_torrent_arg();
+    if let Some(ref target) = cli_torrent {
+        if forward_cli_torrent_to_running_instance(target) {
+            return;
+        }
     }
     let mgr = DownloadManager::new();
     let mgr_setup = mgr.clone();
@@ -378,9 +473,25 @@ pub fn run() {
             let handle = app.handle().clone();
             let mgr_async = mgr_setup.clone();
             let mgr_bg = mgr_setup.clone();
+            let cli_pending = cli_torrent.clone();
             tauri::async_runtime::spawn(async move {
                 mgr_async.set_app_handle(handle).await;
-                bridge::start_bridge_servers(mgr_async).await;
+                let mgr_srv = mgr_async.clone();
+                tokio::spawn(async move {
+                    bridge::start_bridge_servers(mgr_srv).await;
+                });
+                if let Some(target) = cli_pending {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                    let _ = mgr_async
+                        .prompt_incoming_download(
+                            target,
+                            None,
+                            None,
+                            None,
+                            std::collections::HashMap::new(),
+                        )
+                        .await;
+                }
             });
             tauri::async_runtime::spawn(async move {
                 mgr_bg.start_background_services().await;
@@ -402,7 +513,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.1.0 — Spatial Glass")
+                .tooltip("FalconDM v3.2.0 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => open_main_window(app),
                     "resume_all" => {
@@ -414,6 +525,8 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move { m.pause_all().await; });
                     }
                     "quit" => {
+                        let m = mgr_menu.clone();
+                        tauri::async_runtime::block_on(async move { m.shutdown_all_sidecars().await; });
                         ALLOW_EXIT.store(true, Ordering::SeqCst);
                         app.exit(0);
                     }
@@ -466,7 +579,11 @@ pub fn run() {
             clear_completed,
             compute_hashes,
             probe_media,
+            probe_torrent,
             repair_media_engine,
+            repair_torrent_engine,
+            get_engine_status,
+            pick_torrent_file,
             set_task_speed_limit,
             get_local_ip,
             extract_batch_urls,
@@ -482,12 +599,21 @@ pub fn run() {
             window_close,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building FalconDM v3.1.0")
-        .run(|_app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) {
-                    api.prevent_exit();
+        .expect("error while building FalconDM v3.2.0")
+        .run(|app_handle, event| {
+            match event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                        api.prevent_exit();
+                    }
                 }
+                tauri::RunEvent::Exit => {
+                    let mgr = app_handle.state::<DownloadManager>();
+                    tauri::async_runtime::block_on(async {
+                        mgr.shutdown_all_sidecars().await;
+                    });
+                }
+                _ => {}
             }
         });
 }
