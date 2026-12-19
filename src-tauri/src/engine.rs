@@ -1571,10 +1571,19 @@ impl DownloadManager {
         let _ = fs::create_dir_all(&target_dir);
         let is_playlist = task.media_options.as_ref().map(|o| o.download_playlist).unwrap_or(false);
 
+        let path_report_file = std::env::temp_dir().join(format!("falcondm_ytpath_{}.txt", task_id));
+        let _ = fs::remove_file(&path_report_file);
+        let path_report_arg = path_report_file.to_string_lossy().to_string();
+
         let mut run_args = Vec::new();
         if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
             run_args.push("--no-check-certificates".to_string());
         }
+        run_args.extend([
+            "--print-to-file".to_string(),
+            "after_move:filepath".to_string(),
+            path_report_arg.clone(),
+        ]);
         run_args.extend(args.clone());
 
         let mut outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &run_args, &stop_flag).await;
@@ -1582,6 +1591,7 @@ impl DownloadManager {
             match self.force_reinstall_yt_dlp(Some(&task_id)).await {
                 Ok(repaired_bin) => {
                     yt_dlp_bin = repaired_bin;
+                    let _ = fs::remove_file(&path_report_file);
                     outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &run_args, &stop_flag).await;
                 }
                 Err(_) => {
@@ -1597,12 +1607,35 @@ impl DownloadManager {
                     || lower.contains("ssl:")
                 {
                     YT_DLP_NO_CHECK_CERT.store(true, Ordering::Relaxed);
-                    let mut retry_args = vec!["--no-check-certificates".to_string()];
+                    let _ = fs::remove_file(&path_report_file);
+                    let mut retry_args = vec![
+                        "--no-check-certificates".to_string(),
+                        "--print-to-file".to_string(),
+                        "after_move:filepath".to_string(),
+                        path_report_arg.clone(),
+                    ];
                     retry_args.extend(args);
                     outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &retry_args, &stop_flag).await;
                 }
             }
         }
+
+        let reported_final_path = if !is_playlist {
+            fs::read_to_string(&path_report_file)
+                .ok()
+                .and_then(|content| {
+                    content
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .last()
+                        .map(|s| s.to_string())
+                })
+                .filter(|p| Path::new(p).exists())
+        } else {
+            None
+        };
+        let _ = fs::remove_file(&path_report_file);
 
         match outcome {
             Ok(None) => {
@@ -1616,9 +1649,19 @@ impl DownloadManager {
                         if let Some(title) = t.media_options.as_ref().map(|o| o.playlist_title.trim()).filter(|s| !s.is_empty()) {
                             t.filename = title.to_string();
                         }
-                    } else if let Ok(meta) = fs::metadata(&t.save_path) {
-                        t.file_size = meta.len();
-                        t.downloaded_bytes = meta.len();
+                    } else {
+                        if let Some(ref reported) = reported_final_path {
+                            t.save_path = reported.clone();
+                            t.filename = Path::new(reported)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| t.filename.clone());
+                            t.category = detect_category(&t.filename, &t.original_url);
+                        }
+                        if let Ok(meta) = fs::metadata(&t.save_path) {
+                            t.file_size = meta.len();
+                            t.downloaded_bytes = meta.len();
+                        }
                     }
                 }
                 self.handle_task_finished(&task_id).await;
@@ -1650,6 +1693,43 @@ impl DownloadManager {
         self.emit_tasks().await;
     }
 
+    pub fn decode_process_line(bytes: &[u8]) -> String {
+        let mut end = bytes.len();
+        while end > 0 && (bytes[end - 1] == b'\n' || bytes[end - 1] == b'\r') {
+            end -= 1;
+        }
+        let trimmed = &bytes[..end];
+        if let Ok(s) = std::str::from_utf8(trimmed) {
+            return s.to_string();
+        }
+        const CP1252_80_9F: [char; 32] = [
+            '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+            '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+            '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+            '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+            '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+        ];
+        let mut out = String::with_capacity(trimmed.len());
+        for &b in trimmed {
+            if (0x80..=0x9F).contains(&b) {
+                out.push(CP1252_80_9F[(b - 0x80) as usize]);
+            } else {
+                out.push(b as char);
+            }
+        }
+        out
+    }
+
+    pub fn is_usable_dest_filename(name: &str) -> bool {
+        let trimmed = name.trim();
+        let stem = match trimmed.rsplit_once('.') {
+            Some((s, _)) => s,
+            None => trimmed,
+        };
+        stem.chars()
+            .any(|c| !c.is_whitespace() && c != '?' && c != '\u{FFFD}')
+    }
+
     async fn run_yt_dlp_stream(
         &self,
         task_id: &str,
@@ -1662,6 +1742,7 @@ impl DownloadManager {
             .env("PYTHONUNBUFFERED", "1")
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8")
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         #[cfg(windows)]
@@ -1684,18 +1765,30 @@ impl DownloadManager {
 
         let stderr_handle = child.stderr.take().map(|stderr| {
             tokio::spawn(async move {
-                let mut reader = AsyncBufReader::new(stderr).lines();
+                let mut reader = AsyncBufReader::new(stderr);
+                let mut buf = Vec::new();
                 let mut lines = Vec::new();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    lines.push(line);
+                loop {
+                    buf.clear();
+                    match reader.read_until(b'\n', &mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => lines.push(DownloadManager::decode_process_line(&buf)),
+                    }
                 }
                 lines.join("\n")
             })
         });
 
         if let Some(stdout) = child.stdout.take() {
-            let mut reader = AsyncBufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = AsyncBufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let line = Self::decode_process_line(&buf);
                 if stop_flag.load(Ordering::SeqCst) {
                     let _ = child.kill().await;
                     return Ok(Some("Paused".to_string()));
@@ -1716,15 +1809,18 @@ impl DownloadManager {
                         .trim()
                         .trim_matches('"')
                         .to_string();
-                    if let Some(t) = self.tasks.write().await.get_mut(task_id) {
-                        t.save_path = dest.clone();
-                        t.filename = Path::new(&dest)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| t.filename.clone());
-                        t.category = detect_category(&t.filename, &t.original_url);
+                    let candidate_name = Path::new(&dest)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if Self::is_usable_dest_filename(&candidate_name) {
+                        if let Some(t) = self.tasks.write().await.get_mut(task_id) {
+                            t.save_path = dest.clone();
+                            t.filename = candidate_name;
+                            t.category = detect_category(&t.filename, &t.original_url);
+                        }
+                        self.emit_tasks().await;
                     }
-                    self.emit_tasks().await;
                 }
                 if let Some(caps) = full_re.captures(&line) {
                     if let Ok(pct) = caps.get(1).unwrap().as_str().parse::<f64>() {
@@ -1944,7 +2040,8 @@ impl DownloadManager {
                 cmd.args(&args)
                     .env("PYTHONUNBUFFERED", "1")
                     .env("PYTHONUTF8", "1")
-                    .env("PYTHONIOENCODING", "utf-8");
+                    .env("PYTHONIOENCODING", "utf-8")
+                    .stdin(std::process::Stdio::null());
                 #[cfg(windows)]
                 {
                     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -3822,5 +3919,35 @@ mod tests {
         assert!(args.contains(&"mkv".to_string()));
         assert!(args.contains(&"*0:15-1:30".to_string()));
         assert!(args.contains(&"--force-keyframes-at-cuts".to_string()));
+    }
+
+    #[test]
+    fn test_decode_process_line_utf8_and_cp1252() {
+        let utf8_bangla = "১০০ টাকায় গরুর নলি｜Reel.mp4\r\n".as_bytes();
+        assert_eq!(
+            DownloadManager::decode_process_line(utf8_bangla),
+            "১০০ টাকায় গরুর নলি｜Reel.mp4"
+        );
+
+        let mut cp1252 = b"3M views ".to_vec();
+        cp1252.push(0xB7); // middle dot ·
+        cp1252.extend_from_slice(b" 43K ");
+        cp1252.push(0x96); // en-dash –
+        cp1252.extend_from_slice(b" it");
+        cp1252.push(0x92); // right single quote ’
+        cp1252.extend_from_slice(b"s live\r\n");
+        assert_eq!(
+            DownloadManager::decode_process_line(&cp1252),
+            "3M views · 43K – it’s live"
+        );
+    }
+
+    #[test]
+    fn test_is_usable_dest_filename() {
+        assert!(!DownloadManager::is_usable_dest_filename("   .mp4"));
+        assert!(!DownloadManager::is_usable_dest_filename("???.mp4"));
+        assert!(!DownloadManager::is_usable_dest_filename(".mp4"));
+        assert!(DownloadManager::is_usable_dest_filename("3M views · 43K reactions.mp4"));
+        assert!(DownloadManager::is_usable_dest_filename("১০০ টাকায় গরুর নলি.mp4"));
     }
 }
