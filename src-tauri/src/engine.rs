@@ -1797,7 +1797,12 @@ impl DownloadManager {
             "The selected quality isn't available. Retry and choose Best quality."
         } else if l.contains("http error 403") || l.contains("forbidden") {
             "The site refused the download (403). Open the page again in your browser and retry."
-        } else if l.contains("http error 404") || l.contains("video unavailable") || l.contains("has been removed") || l.contains("does not exist") {
+        } else if l.contains("http error 404")
+            || l.contains("video unavailable")
+            || l.contains("video is unavailable")
+            || l.contains("has been removed")
+            || l.contains("does not exist")
+        {
             "This video is unavailable or was removed."
         } else if l.contains("no space left") || l.contains("disk full") {
             "Not enough disk space. Free some space and retry."
@@ -4178,6 +4183,10 @@ mod tests {
         assert!(DownloadManager::friendly_media_error("ERROR: Unsupported URL: https://example.com").contains("isn't supported"));
         assert!(DownloadManager::friendly_media_error("WARNING: x\nERROR: unable to download video data: HTTP Error 403: Forbidden").contains("403"));
         assert!(DownloadManager::friendly_media_error("ERROR: [youtube] abc: Video unavailable").contains("unavailable"));
+        assert_eq!(
+            DownloadManager::friendly_media_error("ERROR: [youtube] 00000000000: This video is unavailable"),
+            "This video is unavailable or was removed."
+        );
         assert_eq!(DownloadManager::friendly_media_error("ERROR: something odd"), "ERROR: something odd");
         assert_eq!(DownloadManager::friendly_media_error(""), "Video download failed. Please retry.");
     }
