@@ -1,10 +1,8 @@
 <div align="center">
-  <img src="assets/logo.png" alt="FalconDM Logo" width="148"/>
-  <h1>FalconDM v3.3.0 — Spatial Glass</h1>
-  <p><strong>Free, Open-Source Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
-  <p>
-    Built with native <strong>Rust (<code>tokio</code> + <code>reqwest</code>)</strong> and <strong>Tauri v2</strong> — combining a zero-copy 32-stream HTTP engine, an Antigravity Spatial Glass UI, Aria2 JSON-RPC (<code>:6800</code>), 1,000+ site media extraction, and zero-setup Windows portability.
-  </p>
+  <img src="assets/logo.png" alt="FalconDM Logo" width="140"/>
+  <h1>FalconDM</h1>
+  <p><strong>A free, open-source download manager for Windows. It's faster than your browser and handles files, videos, and torrents in one place.</strong></p>
+  <p>Think of it as a free <strong>Internet Download Manager (IDM)</strong> alternative, built in Rust.</p>
 
   <p>
     <a href="https://github.com/rakib015/FalconDM/releases/latest">
@@ -16,126 +14,130 @@
     <a href="https://github.com/rakib015/FalconDM/stargazers">
       <img src="https://img.shields.io/github/stars/rakib015/FalconDM?color=f59e0b&style=for-the-badge" alt="GitHub Stars"/>
     </a>
-    <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-ea580c?style=for-the-badge&logo=rust&logoColor=white" alt="Rust + Tauri v2"/>
-    <img src="https://img.shields.io/badge/UI-Spatial%20Glass-0ea5e9?style=for-the-badge" alt="Spatial Glass"/>
-    <img src="https://img.shields.io/badge/Aria2%20RPC-%3A6800-06b6d4?style=for-the-badge" alt="Aria2 JSON-RPC"/>
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 / 11"/>
-    <a href="https://github.com/rakib015">
-      <img src="https://img.shields.io/badge/Author-MOTAVAI-8b5cf6?style=for-the-badge" alt="Author MOTAVAI"/>
-    </a>
+    <img src="https://img.shields.io/badge/Price-Free%20Forever-22c55e?style=for-the-badge" alt="Free"/>
   </p>
 
   <p>
-    <a href="#-installation">Installation</a> •
-    <a href="#-quick-start">Quick Start</a> •
-    <a href="#-why-falcondm">Why FalconDM</a> •
-    <a href="#-features">Features</a> •
-    <a href="#-power-tips--endpoints">Power Tips</a> •
-    <a href="#-architecture">Architecture</a> •
-    <a href="#-development">Development</a> •
+    <a href="https://github.com/rakib015/FalconDM/releases/latest"><strong>⬇️ Download for Windows</strong></a> •
+    <a href="#-what-is-falcondm">What is it?</a> •
+    <a href="#-get-started-in-3-steps">Get Started</a> •
+    <a href="#-what-it-can-do">Features</a> •
     <a href="#-faq">FAQ</a> •
-    <a href="#-author">Author</a>
+    <a href="#-for-developers">Developers</a>
   </p>
 </div>
 
----
-
 <div align="center">
-  <img src="assets/ui_preview.png" alt="FalconDM v3.3.0 Spatial Glass Dashboard" width="92%"/>
+  <img src="assets/ui_preview.png" alt="FalconDM dashboard" width="92%"/>
 </div>
 
 ---
 
-## 🆕 What's New in v3.3.0
+## 🦅 What is FalconDM?
 
-- **Media download fix for Windows:** Videos with special characters in the title (like Facebook's `·`) no longer fail with `ERROR: unable to open for writing: [Errno 22] Invalid argument`.
-- **Correct international filenames:** Bangla, Hindi, Arabic, CJK, and other non-Latin titles are saved and displayed with their real names and file sizes. They no longer show up as blank `"   .mp4"` files.
-- **Dedicated Settings access:** Open Settings from the bottom-left sidebar button, the labeled **Settings** toolbar button, `Ctrl+,`, or **Settings...** in the System Tray menu.
+When you download something in your browser, it usually uses **one connection**. That's why big files are slow, and why a failed download often has to start over from zero.
 
----
+**FalconDM** fixes that. It sits quietly in your Windows System Tray. When you click a download in your browser, FalconDM takes over and:
 
-## ⬇️ Installation
+1. **Splits the file into up to 32 parts** and downloads them at the same time, so it's much faster.
+2. **Resumes** if your internet drops, instead of restarting.
+3. **Grabs videos and music** from YouTube, Facebook, and 1,000+ other sites, in the quality you choose.
+4. **Downloads torrents and magnet links**, with no extra software needed.
 
-| Package | Supported Platforms | Download |
-|---|---|---|
-| **Windows Setup Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.3.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Windows Portable ZIP** *(USB / No Install)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Portable-v3.3.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Chromium Browser Extension** | Chrome, Brave, Edge, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Build from Source** | Windows 10 / 11 (Rust + Node.js / pnpm) | `git clone https://github.com/rakib015/FalconDM.git` |
+It's **100% free**, has **no ads**, and doesn't need an account.
 
-> **Works Out-of-the-Box on Any Windows 10 / 11 PC:** `FalconDM-Setup-v3.3.0.exe` (and the Portable ZIP) bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, **and `aria2c.exe` right out of the box** (with automatic self-heal + **Repair** if antivirus removes a binary), silently installs Microsoft Edge WebView2 Runtime if missing on older Windows 10 systems, and uses a **Zero-WebView2-in-Tray** architecture + on-demand BitTorrent sidecar (~16 MB idle RAM) so it runs smoothly even on low-RAM machines.
+### Who is it for?
 
----
-
-## ⚡ Quick Start
-
-1. **Install FalconDM:** Run [`FalconDM-Setup-v3.3.0.exe`](https://github.com/rakib015/FalconDM/releases/latest) (or unzip `FalconDM-Portable-v3.3.0-x64.zip`) — FalconDM launches cleanly in the System Tray (~16 MB RAM, zero background browser overhead) and registers browser native messaging + optional `magnet:` / `.torrent` Windows associations automatically.
-2. **Connect Your Browser (1-Time):**
-   - Run **`install_extension.bat`** from the install folder (auto-detects **Brave / Chrome / Edge**, copies the extension path, and opens the extensions page).
-   - Turn **Developer mode** **ON** *(keep it ON so the browser retains unpacked extensions after restarting)*, click **Load unpacked**, press **Ctrl + V**, and hit **Enter**.
-3. **Download Anything:** Click any file or video download button in your browser, paste a link in the **Instant Drop & Grab** bar, or drag-and-drop URLs / `.txt` batch files directly onto FalconDM.
+- 🎬 **Anyone who saves videos**, such as YouTube, Facebook Reels, playlists, music, and subtitles.
+- 📦 **People who download big files**, such as games, software, ISOs, movies, and AI models.
+- 🌐 **People with slow or unstable internet** who need fast, resumable downloads.
+- 💸 **IDM users** who want the same experience without paying.
 
 ---
 
-## 📊 Why FalconDM
+## 🚀 Get Started in 3 Steps
 
-| Capability | Internet Download Manager (IDM) | FalconDM v3.3.0 |
-|---|---|---|
-| **License & Price** | $24.95 Paid Trialware | **100% Free & Open Source** |
-| **Core Engine** | Legacy C++ (Windows-only) | **Native Rust (`tokio` + `reqwest`) + Tauri v2** |
-| **Multi-Stream Acceleration** | Up to 32 Connections | **Up to 32 Byte-Range Streams + Exponential Backoff Retries** |
-| **Disk Writing** | Post-download file merge | **Zero-Copy Sparse Offset Writes (Instant Completion)** |
-| **Video & Audio Extraction** | Basic stream capture | **Media Pro: Playlists, Subtitles, Cover Art, Audio Tracks, Clip Trim & 1,000+ Sites** |
-| **BitTorrent & Magnet** | Not supported | **Full `magnet:?` & `.torrent` Engine (File Picker, DHT, Swarm Peers & Seed Ratio Cap)** |
-| **Developer & AI Mirrors** | Not supported | **Built-in `gh-proxy`, `ghfast`, & `hf-mirror` Failover** |
-| **Local APIs & RPC** | Proprietary extension | **HTTP Bridge (`:9666` / `:15151`) + Aria2 JSON-RPC (`:6800`)** |
-| **Integrity & Conversion** | Not supported | **SHA-256 / MD5 Verifier + Built-in FFmpeg Converter** |
-| **Desktop Interface** | Legacy Windows XP/7 UI | **Spatial Glass (Mica/Acrylic), Live SVG Sparkline, Dark/Light** |
+**1. Install FalconDM**
+Download and run **[`FalconDM-Setup-v3.3.0.exe`](https://github.com/rakib015/FalconDM/releases/latest)**. Everything it needs is already included.
+
+**2. Connect your browser (one time only)**
+- Open the FalconDM install folder and run **`install_extension.bat`**. It detects Brave, Chrome, or Edge and opens the extensions page for you.
+- Turn **Developer mode ON**, click **Load unpacked**, press **Ctrl + V**, then **Enter**.
+- Keep Developer mode **ON**, otherwise the browser removes the extension when it restarts.
+
+**3. Download anything**
+- Click any download link or button in your browser, and FalconDM pops up and asks where to save it.
+- On a video page, use the **FalconDM button** on the video to pick a quality.
+- Or paste a link into FalconDM's **Drop & Grab** bar, or drag links or `.txt` lists onto the window.
+
+> 💡 **Tip:** Hold **Alt** while clicking a link if you want the browser to download it normally instead.
 
 ---
 
-## ✨ Features
+## ✨ What It Can Do
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🚀 Turbo Engine &amp; Recovery</h3>
+      <h3>⚡ Faster, more reliable downloads</h3>
       <ul>
-        <li><strong>32-Stream Segmentation:</strong> Splits resumable files into concurrent byte-range chunks with seamless single-stream fallback.</li>
-        <li><strong>Exponential Backoff Retries:</strong> Automatically recovers from transient network drops and <code>408</code>/<code>429</code>/<code>5xx</code> errors (<code>1s</code>–<code>8s</code>) without losing byte offsets.</li>
-        <li><strong>Mid-Download URL Replacement:</strong> Swap expired CDN or presigned URLs from the Task Inspector while preserving downloaded progress.</li>
-        <li><strong>Pre-Download Disk Space Guard:</strong> Verifies available drive space before allocating large files.</li>
+        <li><strong>Up to 32 connections per file</strong> to download at full speed.</li>
+        <li><strong>Auto-resume and auto-retry</strong> when your internet drops or the server hiccups.</li>
+        <li><strong>Replace an expired link</strong> mid-download and keep the progress you already have.</li>
+        <li><strong>Checks disk space first</strong>, so big downloads don't fail halfway.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>🎬 Media Pro &amp; BitTorrent</h3>
+      <h3>🎬 Videos and music from 1,000+ sites</h3>
       <ul>
-        <li><strong>Playlists, Subtitles &amp; Covers:</strong> Auto-detects playlists with item selection into clean folders, embeds or saves <code>.srt</code> subtitles (including auto-captions), embeds thumbnail cover art &amp; chapters, selects audio tracks/containers (<code>MP4</code>/<code>MKV</code>/<code>MP3</code>/<code>M4A</code>), and trims clips by timestamp.</li>
-        <li><strong>BitTorrent &amp; Magnet Support:</strong> Bundled on-demand <code>aria2c.exe</code> with selective file picker, DHT/PEX, live peers/seeders/upload telemetry, seeding ratio cap (<code>0x</code>–<code>Unlimited</code>), and Windows <code>magnet:</code> / <code>.torrent</code> associations.</li>
-        <li><strong>Built-in FFmpeg Converter &amp; Statistics:</strong> Transcode media to <code>MP4</code>/<code>MKV</code>/<code>MP3</code>/<code>WAV</code>/<code>GIF</code> and view download volume, reliability, and top domains.</li>
-        <li><strong>Shadow DOM Browser Grabber &amp; Clean Naming:</strong> Floating quality-picker overlay on web videos plus tokenized CDN filename resolution.</li>
+        <li>YouTube, Facebook, Instagram, TikTok, X, and many more, powered by <code>yt-dlp</code>.</li>
+        <li>Choose quality, or save as <strong>MP4, MKV, MP3, or M4A</strong>.</li>
+        <li>Download <strong>whole playlists</strong>, or just the items you pick.</li>
+        <li>Save <strong>subtitles</strong>, embed <strong>cover art</strong> and chapters, pick the <strong>audio language</strong>, or <strong>cut a clip</strong> by start and end time.</li>
+        <li>Correct filenames in <strong>any language</strong>, including Bangla, Hindi, Arabic, Chinese, and more.</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>🧠 Smart Queue &amp; Automation</h3>
+      <h3>🧲 Torrents and magnet links</h3>
       <ul>
-        <li><strong>Spatial Telemetry Ribbon:</strong> Real-time SVG throughput sparkline, live queue counters, and 1-line instant URL drop bar.</li>
-        <li><strong>Concurrency, Per-Task &amp; Speed Caps:</strong> Limit simultaneous downloads (<code>1</code>–<code>5</code>), set global or per-task bandwidth caps, and toggle Bytes/s vs Bits/s (<code>Mbps</code>).</li>
-        <li><strong>Per-Site Rules &amp; Web Remote (<code>/remote</code>):</strong> Configure per-domain connections, proxy, or User-Agent rules, pause extension capture per site, and manage queues from your phone.</li>
-        <li><strong>Safe Recycle Bin &amp; Portable Backup:</strong> Deleted files go to Windows Recycle Bin safely, and settings + URL lists export/import via JSON.</li>
-        <li><strong>Smart Page-Title Auto-Folders:</strong> Organizes multi-file page downloads into clean subfolders while automatically keeping single-video files flat (no duplicated folder names).</li>
+        <li>Open <code>magnet:</code> links and <code>.torrent</code> files directly.</li>
+        <li><strong>Choose which files</strong> to download from a torrent.</li>
+        <li>See live peers, seeders, and upload speed.</li>
+        <li>Set a seeding limit, or stop seeding right after it finishes.</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>☁️ Resolvers, Proxy &amp; Integrity</h3>
+      <h3>🗂️ Stay organized automatically</h3>
       <ul>
-        <li><strong>GitHub &amp; HuggingFace Acceleration:</strong> Routes releases, archives, and AI weights through edge mirrors with direct failover.</li>
-        <li><strong>Direct Cloud &amp; Research:</strong> Resolves Google Drive, Dropbox, MediaFire, PixelDrain, and arXiv PDFs cleanly.</li>
-        <li><strong>Legacy Link Unpacking:</strong> Decodes <code>thunder://</code>, <code>flashget://</code>, and <code>qqdl://</code> URLs plus <code>[01-20]</code> batch patterns.</li>
-        <li><strong>Proxy &amp; Checksum Matcher:</strong> Supports HTTP/SOCKS5 proxies across HTTP &amp; <code>yt-dlp</code>, plus expected MD5/SHA-256 comparison.</li>
+        <li>Files are sorted into <strong>Video, Audio, Programs, Archives, and Documents</strong>.</li>
+        <li>Optional <strong>auto-folder by page title</strong> and <strong>auto-extract</strong> for <code>.zip</code> files.</li>
+        <li><strong>Queue limits, speed limits, and a scheduler</strong> (for example, download only at night).</li>
+        <li>Shut down or sleep the PC <strong>when all downloads finish</strong>.</li>
+        <li><strong>Clipboard monitor</strong> picks up links you copy.</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>☁️ Smart link handling</h3>
+      <ul>
+        <li>Direct downloads from <strong>Google Drive, Dropbox, MediaFire, PixelDrain, and arXiv</strong>.</li>
+        <li>Faster <strong>GitHub and HuggingFace</strong> downloads through mirror servers.</li>
+        <li>Proxy support (HTTP and SOCKS5) and per-site rules.</li>
+        <li>Verify files with <strong>MD5 or SHA-256</strong> checksums.</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🪶 Light and easy to use</h3>
+      <ul>
+        <li>Runs in the <strong>System Tray using very little RAM</strong> when idle.</li>
+        <li>Clean modern design with <strong>Dark and Light</strong> themes.</li>
+        <li>Open Settings with the sidebar button, the toolbar, <code>Ctrl+,</code>, or the tray menu.</li>
+        <li>Built-in <strong>media converter</strong> (MP4, MKV, MP3, WAV, GIF).</li>
+        <li><strong>Web Remote</strong>: control your downloads from your phone on the same Wi-Fi.</li>
       </ul>
     </td>
   </tr>
@@ -143,127 +145,151 @@
 
 ---
 
-## 💡 Power Tips & Endpoints
+## 📊 FalconDM vs IDM
 
-| Action / Endpoint | How It Works |
+| | Internet Download Manager | **FalconDM** |
+|---|---|---|
+| **Price** | Paid (trial only) | **Free forever** |
+| **Open source** | ❌ | ✅ |
+| **Multi-connection speed boost** | ✅ | ✅ (up to 32) |
+| **Video downloads** | Basic capture | **1,000+ sites, playlists, subtitles, and clips** |
+| **Torrents and magnet links** | ❌ | ✅ |
+| **GitHub and HuggingFace mirrors** | ❌ | ✅ |
+| **Checksum verify and media converter** | ❌ | ✅ |
+| **Modern UI with Dark mode** | ❌ | ✅ |
+
+---
+
+## ⬇️ Downloads
+
+| File | What it's for |
 |---|---|
-| **`Alt + Click` in Browser** | Bypass FalconDM interception for a single link and use the browser's built-in downloader. |
-| **Drag & Drop Batch Lists** | Drop any URL or `.txt` file of links anywhere on the FalconDM window to batch-queue them. |
-| **Replace Expired URL** | Select a paused/failed task → click **Replace Expired URL** in the Inspector → resume from existing bytes. |
-| **FalconDM Bridge (`:9666`)** | `GET /ping`, `GET /tasks`, `POST /download` (`127.0.0.1:9666` & `127.0.0.1:15151` compatibility). |
-| **Aria2 JSON-RPC (`:6800`)** | `POST http://127.0.0.1:6800/jsonrpc` (`aria2.addUri`, `getVersion`, `tellActive`, `pause`, `unpause`, `remove`). |
+| [**`FalconDM-Setup-v3.3.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) | ✅ **Recommended.** Normal Windows installer. |
+| [**`FalconDM-Portable-v3.3.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | No installation. Unzip and run, including from a USB drive. |
+| [**`FalconDM-Chrome-WebStore-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Chrome, Brave, Edge, Opera, Vivaldi, and Arc. |
+| [**`FalconDM-Firefox-AMO-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Firefox. |
+
+**Requirements:** Windows 10 or 11 (64-bit). You don't need to install Python, FFmpeg, or anything else; it's all bundled.
 
 ---
 
-## 🏗️ Architecture
+## 🆕 What's New in v3.3.0
 
-```mermaid
-flowchart LR
-    subgraph Inputs["Inputs & Integrations"]
-        EXT["Browser Extension\n(Shadow DOM + Page-Title)"]
-        UI["Spatial Glass UI\n(Tauri v2 + React)"]
-        RPC["Local Bridges & Aria2 RPC\n(:9666 / :15151 / :6800)"]
-    end
+- **Fixed:** Some Facebook and other videos failed with `ERROR: unable to open for writing: [Errno 22] Invalid argument`. They now download normally.
+- **Fixed:** Videos with Bangla, Hindi, Arabic, or other non-English titles were saved as blank names like `"   .mp4"`. They now keep their real names.
+- **New:** A dedicated **Settings** button in the sidebar and toolbar, the `Ctrl+,` shortcut, and **Settings...** in the tray menu.
 
-    subgraph Core["FalconDM Rust Engine"]
-        RES["Host & Link Resolvers\n(GitHub/HF Mirrors, Cloud, arXiv, Legacy)"]
-        MGR["DownloadManager\n(Queue, Scheduler, Speed Cap, Clipboard)"]
-        HTTP["32-Stream HTTP Engine\n(tokio + Exponential Backoff Retries)"]
-        MEDIA["Universal Media Grabber\n(Bundled yt-dlp + Auto FFmpeg)"]
-    end
-
-    subgraph Output["Disk & Post-Processing"]
-        DISK["Zero-Copy Sparse Disk I/O\n(Pre-Check Disk Space)"]
-        POST["SHA-256/MD5 Matcher • Auto-Unzip\nFFmpeg Converter • Power Actions"]
-    end
-
-    EXT --> RPC
-    RPC --> MGR
-    UI --> MGR
-    MGR --> RES
-    RES --> HTTP
-    MGR --> MEDIA
-    HTTP --> DISK
-    MEDIA --> DISK
-    DISK --> POST
-```
-
----
-
-## 🛠️ Development
-
-### Prerequisites
-- **Rust** (`stable`, `x86_64-pc-windows-gnu` or `msvc`)
-- **Node.js 20+** & **pnpm**
-- **Inno Setup 6** *(optional, for compiling `FalconDM-Setup-v3.3.0.exe`)*
-
-### Build & Test
-
-```powershell
-# 1. Clone & install UI dependencies
-git clone https://github.com/rakib015/FalconDM.git
-cd FalconDM
-pnpm --dir ui install
-
-# 2. Typecheck & build React UI
-pnpm --dir ui build
-
-# 3. Run Rust & Python test suites
-cargo test --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --lib
-python -m unittest test_features.py
-
-# 4. Compile release binary
-cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
-```
-
-<details>
-<summary><strong>📁 Project Structure (Click to expand)</strong></summary>
-
-```text
-FalconDM/
-├── src-tauri/                  # Rust core (tokio HTTP engine, Aria2 RPC, yt-dlp/ffmpeg bootstrapper, updater)
-├── ui/                         # React + TypeScript Spatial Glass frontend
-├── browser_extension/          # Manifest V3 extension (Shadow DOM grabber + page-title auto-folder)
-├── assets/                     # Logo, icons, and UI preview
-├── test_features.py            # 39-test Python verification suite
-└── setup.iss                   # Inno Setup 6 installer (bundles WebView2Loader.dll & yt-dlp.exe)
-```
-
-</details>
+See all versions on the [Releases page](https://github.com/rakib015/FalconDM/releases).
 
 ---
 
 ## ❓ FAQ
 
 <details>
-<summary><strong>Why did Brave / Chrome remove the unpacked extension after closing the browser?</strong></summary>
+<summary><strong>Is FalconDM really free? Is it safe?</strong></summary>
 
-Chromium browsers only keep unpacked extensions across restarts when **Developer mode** remains **ON** and the extension is loaded from a permanent extracted folder (never drag-and-drop a `.zip` file). Run **`install_extension.bat`**, turn **Developer mode ON**, load `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension`, and keep Developer mode enabled.
+Yes. It's completely free and open source, with no ads, no account, and no tracking. All of the code is public in this repository, so anyone can check it.
 </details>
 
 <details>
-<summary><strong>Does FalconDM work on a clean Windows PC without Python, yt-dlp, or FFmpeg?</strong></summary>
+<summary><strong>My browser removed the extension after I closed it. Why?</strong></summary>
 
-Yes. `FalconDM-Setup-v3.3.0.exe` bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, and `aria2c.exe` right out of the box (and automatically self-heals or repairs all three into `%LOCALAPPDATA%\FalconDM\bin\` if missing or blocked by antivirus), plus installs Microsoft Edge WebView2 Runtime if absent on older Windows 10 PCs.
+Chrome, Brave, and Edge only keep manually loaded extensions while **Developer mode is ON**. Run `install_extension.bat` again, turn on Developer mode, load the folder `C:\Users\<You>\AppData\Local\Programs\FalconDM\browser_extension`, and **leave Developer mode on**. Don't load the `.zip` file directly.
 </details>
 
 <details>
-<summary><strong>How do I keep FalconDM running quietly in the background with minimal RAM?</strong></summary>
+<summary><strong>I clicked download but FalconDM didn't pop up.</strong></summary>
 
-Keep **Minimize to Tray** enabled. Closing the main window or popup destroys the WebView2 UI process completely and parks only the native Rust engine (`~5–15 MB RAM`) in the Windows System Tray with `:9666`, `:15151`, and Aria2 `:6800` active for instant browser interception.
+1. Make sure FalconDM is running (look for the falcon icon in the System Tray).
+2. Make sure the FalconDM extension is enabled in your browser.
+3. Turn off other download manager extensions (IDM, AB Download Manager, and so on), because they can grab the download first.
+</details>
+
+<details>
+<summary><strong>Antivirus removed yt-dlp or FFmpeg. What do I do?</strong></summary>
+
+Open **Settings → Media Engine → Repair**. FalconDM re-downloads the missing tools automatically.
+</details>
+
+<details>
+<summary><strong>Does it slow down my PC?</strong></summary>
+
+No. When the window is closed, FalconDM keeps only its small background engine running in the tray. The interface and the torrent engine start only when you need them.
 </details>
 
 ---
 
-## 👤 Author
+## 👩‍💻 For Developers
+
+<details>
+<summary><strong>Tech stack, architecture, and build instructions (click to expand)</strong></summary>
+
+### Tech stack
+- **Core engine:** Rust (`tokio` + `reqwest`). Multi-stream byte-range downloads with retries and direct-offset disk writes.
+- **Desktop app:** Tauri v2 with a React and TypeScript UI.
+- **Media:** bundled `yt-dlp` and `ffmpeg`. **Torrents:** bundled `aria2c`, started only when needed.
+- **Browser extension:** Manifest V3 (Chromium and Firefox).
+
+### How it fits together
+
+```mermaid
+flowchart LR
+    EXT["Browser Extension"] --> BRIDGE["Local Bridge :9666"]
+    UI["Desktop UI (Tauri + React)"] --> MGR
+    BRIDGE --> MGR["Download Manager (Rust)"]
+    MGR --> HTTP["32-Stream HTTP Engine"]
+    MGR --> MEDIA["yt-dlp + FFmpeg"]
+    MGR --> TOR["aria2c (Torrents)"]
+    HTTP --> DISK["Your Downloads Folder"]
+    MEDIA --> DISK
+    TOR --> DISK
+```
+
+### Local APIs
+| Endpoint | Purpose |
+|---|---|
+| `GET http://127.0.0.1:9666/ping` | Check that FalconDM is running |
+| `GET http://127.0.0.1:9666/tasks` | List downloads |
+| `POST http://127.0.0.1:9666/download` | Send a URL to FalconDM (`{ "url": "..." }`) |
+| `POST http://127.0.0.1:6800/jsonrpc` | Aria2-compatible JSON-RPC (`aria2.addUri`, `tellActive`, `pause`, ...) |
+
+### Build from source
+Requirements: **Rust (stable)**, **Node.js 20+** with **pnpm**, and **Inno Setup 6** (only needed to build the installer).
+
+```powershell
+git clone https://github.com/rakib015/FalconDM.git
+cd FalconDM
+pnpm --dir ui install
+pnpm --dir ui build
+
+# Tests
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+python -m unittest test_features.py
+
+# Release build
+cargo build --manifest-path src-tauri/Cargo.toml --release --features tauri/custom-protocol
+```
+
+### Project structure
+```text
+FalconDM/
+├── src-tauri/          # Rust engine, local bridge, torrent + media integration
+├── ui/                 # React + TypeScript desktop interface
+├── browser_extension/  # Chrome / Firefox extension
+├── assets/             # Logo, icons, screenshots
+├── setup.iss           # Windows installer script (Inno Setup)
+└── test_features.py    # Python test suite
+```
+
+</details>
+
+---
 
 <div align="center">
   <a href="https://github.com/rakib015">
     <img src="assets/github_avatar.png" alt="MOTAVAI" width="72" style="border-radius: 50%;"/>
   </a>
-  <h3>MOTAVAI</h3>
-  <p>
-    <a href="https://github.com/rakib015"><strong>github.com/rakib015</strong></a>
-  </p>
-  <p>If FalconDM saves you time, consider giving the repository a ⭐ on <a href="https://github.com/rakib015/FalconDM">GitHub</a>.</p>
+  <h3>Made by MOTAVAI</h3>
+  <p><a href="https://github.com/rakib015"><strong>github.com/rakib015</strong></a></p>
+  <p>If FalconDM saves you time, please give it a ⭐. It helps other people find it.</p>
 </div>
