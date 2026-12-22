@@ -1614,9 +1614,48 @@ impl DownloadManager {
                         "after_move:filepath".to_string(),
                         path_report_arg.clone(),
                     ];
-                    retry_args.extend(args);
+                    retry_args.extend(args.iter().cloned());
                     outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &retry_args, &stop_flag).await;
                 }
+            }
+        }
+
+        // Login-required media: retry once using the browser session cookies captured by the extension.
+        let needs_login = matches!(outcome, Ok(Some(ref e)) if Self::needs_login_retry(e));
+        if needs_login && !stop_flag.load(Ordering::SeqCst) {
+            let cookie_header = task
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                .map(|(_, v)| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let host = url::Url::parse(&task.original_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()));
+            if let (Some(cookie_header), Some(host)) = (cookie_header, host) {
+                let cookie_file = std::env::temp_dir().join(format!("falcondm_cookies_{}.txt", task_id));
+                let domain = Self::cookie_domain_for_host(&host);
+                if fs::write(&cookie_file, Self::build_netscape_cookie_file(&domain, &cookie_header)).is_ok() {
+                    if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
+                        t.error_message = "Retrying with your browser login...".to_string();
+                    }
+                    self.emit_tasks().await;
+                    let _ = fs::remove_file(&path_report_file);
+                    let mut login_args = Vec::new();
+                    if YT_DLP_NO_CHECK_CERT.load(Ordering::Relaxed) {
+                        login_args.push("--no-check-certificates".to_string());
+                    }
+                    login_args.extend([
+                        "--print-to-file".to_string(),
+                        "after_move:filepath".to_string(),
+                        path_report_arg.clone(),
+                        "--cookies".to_string(),
+                        cookie_file.to_string_lossy().to_string(),
+                    ]);
+                    login_args.extend(args.iter().cloned());
+                    outcome = self.run_yt_dlp_stream(&task_id, &yt_dlp_bin, &login_args, &stop_flag).await;
+                }
+                let _ = fs::remove_file(&cookie_file);
             }
         }
 
@@ -1670,14 +1709,7 @@ impl DownloadManager {
                 if let Some(t) = self.tasks.write().await.get_mut(&task_id) {
                     if t.status != TaskStatus::Paused {
                         t.status = TaskStatus::Error;
-                        let detail = err_text
-                            .lines()
-                            .rev()
-                            .find(|l| l.trim_start().starts_with("ERROR:"))
-                            .map(|l| l.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "yt-dlp failed to download media stream.".to_string());
-                        t.error_message = detail;
+                        t.error_message = Self::friendly_media_error(&err_text);
                     }
                 }
             }
@@ -1691,6 +1723,169 @@ impl DownloadManager {
 
         self.save_state().await;
         self.emit_tasks().await;
+    }
+
+    /// True when yt-dlp failed because the media needs a logged-in session.
+    pub fn needs_login_retry(err_text: &str) -> bool {
+        let l = err_text.to_lowercase();
+        [
+            "login required",
+            "log in",
+            "login",
+            "sign in",
+            "cookies",
+            "private video",
+            "registered users",
+            "this video is only available for",
+            "you must be logged",
+            "authentication",
+        ]
+        .iter()
+        .any(|p| l.contains(p))
+    }
+
+    /// Cookie domain for a host, e.g. `www.facebook.com` -> `.facebook.com`, `www.bbc.co.uk` -> `.bbc.co.uk`.
+    pub fn cookie_domain_for_host(host: &str) -> String {
+        let host = host.trim().trim_end_matches('.').to_lowercase();
+        let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+        let keep = if labels.len() >= 3
+            && labels[labels.len() - 1].len() == 2
+            && labels[labels.len() - 2].len() <= 3
+        {
+            3
+        } else {
+            2
+        };
+        let start = labels.len().saturating_sub(keep);
+        format!(".{}", labels[start..].join("."))
+    }
+
+    /// Converts a browser `Cookie:` header into a Netscape cookies.txt file for yt-dlp.
+    pub fn build_netscape_cookie_file(domain: &str, cookie_header: &str) -> String {
+        let mut out = String::from("# Netscape HTTP Cookie File\n");
+        let expiry = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() + 86_400)
+            .unwrap_or(0);
+        for pair in cookie_header.split(';') {
+            let Some((name, value)) = pair.split_once('=') else { continue };
+            let (name, value) = (name.trim(), value.trim());
+            if name.is_empty() || name.contains(['\t', '\n', '\r']) || value.contains(['\t', '\n', '\r']) {
+                continue;
+            }
+            out.push_str(&format!("{}\tTRUE\t/\tTRUE\t{}\t{}\t{}\n", domain, expiry, name, value));
+        }
+        out
+    }
+
+    /// Turns raw yt-dlp error output into a short message a normal user can act on.
+    pub fn friendly_media_error(err_text: &str) -> String {
+        let raw_line = err_text
+            .lines()
+            .rev()
+            .find(|l| l.trim_start().starts_with("ERROR:"))
+            .map(|l| l.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let l = raw_line.as_deref().unwrap_or(err_text).to_lowercase();
+        let msg = if Self::needs_login_retry(&l) {
+            "This video needs you to be logged in. Open it in your browser while signed in, then send it to FalconDM again."
+        } else if l.contains("not available in your country") || l.contains("geo restrict") || l.contains("geo-restrict") {
+            "This video is blocked in your region. Try setting a proxy in Settings."
+        } else if l.contains("unsupported url") {
+            "This website isn't supported for video downloads. Try the direct file link instead."
+        } else if l.contains("requested format is not available") {
+            "The selected quality isn't available. Retry and choose Best quality."
+        } else if l.contains("http error 403") || l.contains("forbidden") {
+            "The site refused the download (403). Open the page again in your browser and retry."
+        } else if l.contains("http error 404") || l.contains("video unavailable") || l.contains("has been removed") || l.contains("does not exist") {
+            "This video is unavailable or was removed."
+        } else if l.contains("no space left") || l.contains("disk full") {
+            "Not enough disk space. Free some space and retry."
+        } else if l.contains("unable to download webpage") || l.contains("timed out") || l.contains("getaddrinfo") || l.contains("connection") {
+            "Couldn't connect to the site. Check your internet connection and retry."
+        } else {
+            return raw_line.unwrap_or_else(|| "Video download failed. Please retry.".to_string());
+        };
+        msg.to_string()
+    }
+
+    /// Extracts the release tag from a GitHub `/releases/tag/<tag>` URL.
+    pub fn parse_release_tag(url: &str) -> Option<String> {
+        let idx = url.find("/releases/tag/")?;
+        let tag = url[idx + "/releases/tag/".len()..]
+            .split(['?', '#', '/'])
+            .next()?
+            .trim();
+        if tag.is_empty() { None } else { Some(tag.to_string()) }
+    }
+
+    /// Keeps yt-dlp current so sites like YouTube/Facebook keep working. Checks at most every 3 days.
+    pub async fn auto_update_yt_dlp(&self) {
+        let bin_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("FalconDM")
+            .join("bin");
+        let _ = fs::create_dir_all(&bin_dir);
+        let stamp = bin_dir.join(".ytdlp_update_check");
+        let recently_checked = fs::metadata(&stamp)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map(|age| age.as_secs() < 3 * 86_400)
+            .unwrap_or(false);
+        if recently_checked {
+            return;
+        }
+        if self.tasks.read().await.values().any(|t| t.status == TaskStatus::Downloading) {
+            return;
+        }
+        let Some(current_bin) = Self::find_existing_binary("yt-dlp.exe") else { return };
+
+        let mut cmd = Command::new(&current_bin);
+        cmd.arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let current = match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
+            Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            _ => return,
+        };
+
+        let client = self.build_http_client(false).await;
+        let latest = match client
+            .get("https://github.com/yt-dlp/yt-dlp/releases/latest")
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+        {
+            Ok(resp) => Self::parse_release_tag(resp.url().as_str()),
+            Err(_) => None,
+        };
+        let Some(latest) = latest else { return };
+        let _ = fs::write(&stamp, &latest);
+
+        let log = |line: String| {
+            if let Some(dir) = self.state_path.parent() {
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(dir.join("bridge.log")) {
+                    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let _ = writeln!(f, "[{}] {}", ts, line);
+                }
+            }
+        };
+        if current.is_empty() || current == latest {
+            log(format!("yt-dlp auto-update: up to date ({})", current));
+            return;
+        }
+        let _guard = TOOL_INSTALL_LOCK.lock().await;
+        match self.download_yt_dlp_to_bin(None, "Updating yt-dlp.exe", None).await {
+            Ok(_) => log(format!("yt-dlp auto-update: {} -> {}", current, latest)),
+            Err(e) => log(format!("yt-dlp auto-update failed: {}", e)),
+        }
     }
 
     pub fn decode_process_line(bytes: &[u8]) -> String {
@@ -2619,6 +2814,13 @@ impl DownloadManager {
     }
 
     pub async fn start_background_services(self) {
+        if self.settings.read().await.auto_check_updates {
+            let updater = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                updater.auto_update_yt_dlp().await;
+            });
+        }
         let mut last_clip = Self::read_clipboard_text().unwrap_or_default();
         let mut tick: u64 = 0;
 
@@ -3949,5 +4151,43 @@ mod tests {
         assert!(!DownloadManager::is_usable_dest_filename(".mp4"));
         assert!(DownloadManager::is_usable_dest_filename("3M views · 43K reactions.mp4"));
         assert!(DownloadManager::is_usable_dest_filename("১০০ টাকায় গরুর নলি.mp4"));
+    }
+
+    #[test]
+    fn test_cookie_domain_and_netscape_file() {
+        assert_eq!(DownloadManager::cookie_domain_for_host("www.facebook.com"), ".facebook.com");
+        assert_eq!(DownloadManager::cookie_domain_for_host("m.facebook.com"), ".facebook.com");
+        assert_eq!(DownloadManager::cookie_domain_for_host("youtube.com"), ".youtube.com");
+        assert_eq!(DownloadManager::cookie_domain_for_host("www.bbc.co.uk"), ".bbc.co.uk");
+
+        let file = DownloadManager::build_netscape_cookie_file(".facebook.com", "c_user=123; xs=ab%3Acd; bad\tname=1; =x");
+        let lines: Vec<&str> = file.lines().collect();
+        assert_eq!(lines[0], "# Netscape HTTP Cookie File");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].starts_with(".facebook.com\tTRUE\t/\tTRUE\t"));
+        assert!(lines[1].ends_with("\tc_user\t123"));
+        assert!(lines[2].ends_with("\txs\tab%3Acd"));
+    }
+
+    #[test]
+    fn test_friendly_media_error_and_login_detection() {
+        let login = "ERROR: [facebook] 123: This video is only available for registered users. Use --cookies";
+        assert!(DownloadManager::needs_login_retry(login));
+        assert!(DownloadManager::friendly_media_error(login).contains("logged in"));
+        assert!(!DownloadManager::needs_login_retry("ERROR: Unsupported URL: https://example.com"));
+        assert!(DownloadManager::friendly_media_error("ERROR: Unsupported URL: https://example.com").contains("isn't supported"));
+        assert!(DownloadManager::friendly_media_error("WARNING: x\nERROR: unable to download video data: HTTP Error 403: Forbidden").contains("403"));
+        assert!(DownloadManager::friendly_media_error("ERROR: [youtube] abc: Video unavailable").contains("unavailable"));
+        assert_eq!(DownloadManager::friendly_media_error("ERROR: something odd"), "ERROR: something odd");
+        assert_eq!(DownloadManager::friendly_media_error(""), "Video download failed. Please retry.");
+    }
+
+    #[test]
+    fn test_parse_release_tag() {
+        assert_eq!(
+            DownloadManager::parse_release_tag("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12"),
+            Some("2026.12.12".to_string())
+        );
+        assert_eq!(DownloadManager::parse_release_tag("https://github.com/yt-dlp/yt-dlp/releases/latest"), None);
     }
 }

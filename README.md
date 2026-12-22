@@ -59,7 +59,7 @@ It's **100% free**, has **no ads**, and doesn't need an account.
 ## 🚀 Get Started in 3 Steps
 
 **1. Install FalconDM**
-Download and run **[`FalconDM-Setup-v3.3.0.exe`](https://github.com/rakib015/FalconDM/releases/latest)**. Everything it needs is already included.
+Download and run **[`FalconDM-Setup-v3.4.0.exe`](https://github.com/rakib015/FalconDM/releases/latest)**. Everything it needs is already included.
 
 **2. Connect your browser (one time only)**
 - Open the FalconDM install folder and run **`install_extension.bat`**. It detects Brave, Chrome, or Edge and opens the extensions page for you.
@@ -164,20 +164,20 @@ Download and run **[`FalconDM-Setup-v3.3.0.exe`](https://github.com/rakib015/Fal
 
 | File | What it's for |
 |---|---|
-| [**`FalconDM-Setup-v3.3.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) | ✅ **Recommended.** Normal Windows installer. |
-| [**`FalconDM-Portable-v3.3.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | No installation. Unzip and run, including from a USB drive. |
-| [**`FalconDM-Chrome-WebStore-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Chrome, Brave, Edge, Opera, Vivaldi, and Arc. |
-| [**`FalconDM-Firefox-AMO-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Firefox. |
+| [**`FalconDM-Setup-v3.4.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) | ✅ **Recommended.** Normal Windows installer. |
+| [**`FalconDM-Portable-v3.4.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | No installation. Unzip and run, including from a USB drive. |
+| [**`FalconDM-Chrome-WebStore-v3.4.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Chrome, Brave, Edge, Opera, Vivaldi, and Arc. |
+| [**`FalconDM-Firefox-AMO-v3.4.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) | Browser extension for Firefox. |
 
 **Requirements:** Windows 10 or 11 (64-bit). You don't need to install Python, FFmpeg, or anything else; it's all bundled.
 
 ---
 
-## 🆕 What's New in v3.3.0
+## 🆕 What's New in v3.4.0
 
-- **Fixed:** Some Facebook and other videos failed with `ERROR: unable to open for writing: [Errno 22] Invalid argument`. They now download normally.
-- **Fixed:** Videos with Bangla, Hindi, Arabic, or other non-English titles were saved as blank names like `"   .mp4"`. They now keep their real names.
-- **New:** A dedicated **Settings** button in the sidebar and toolbar, the `Ctrl+,` shortcut, and **Settings...** in the tray menu.
+- **Automatic login-cookie retry for videos:** When a video requires you to be signed in (such as private or member-only Facebook/Instagram/YouTube clips), FalconDM automatically retries once using the browser session cookies sent by the extension, then immediately deletes the temporary cookie file.
+- **Plain-language media errors:** Raw `yt-dlp` errors for sign-in requirements, region blocks, unavailable videos, 403/404 responses, disk space, and connection failures are translated into clear, actionable messages.
+- **Automatic `yt-dlp` background updates:** When update checks are enabled, FalconDM quietly checks every 3 days while idle and updates `yt-dlp.exe` automatically so sites like YouTube and Facebook keep working without manual repairs.
 
 See all versions on the [Releases page](https://github.com/rakib015/FalconDM/releases).
 

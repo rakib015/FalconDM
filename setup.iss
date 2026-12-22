@@ -1,5 +1,5 @@
 #define MyAppName "FalconDM"
-#define MyAppVersion "3.3.0"
+#define MyAppVersion "3.4.0"
 #define MyAppPublisher "FalconDM Community"
 #define MyAppURL "https://github.com/rakib015/FalconDM"
 #define MyAppExeName "FalconDM.exe"
