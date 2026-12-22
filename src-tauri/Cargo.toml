@@ -1,7 +1,7 @@
 [package]
 name = "falcondm"
-version = "3.2.0"
-description = "FalconDM v3.2.0 — High-Speed Multi-Threaded Download Accelerator, Media Pro & BitTorrent"
+version = "3.3.0"
+description = "FalconDM v3.3.0 — High-Speed Multi-Threaded Download Accelerator, Media Pro & BitTorrent"
 authors = ["FalconDM Community"]
 edition = "2021"
 

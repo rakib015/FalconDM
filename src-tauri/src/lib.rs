@@ -35,7 +35,7 @@ pub(crate) fn open_main_window(handle: &AppHandle) {
         "main",
         tauri::WebviewUrl::App("index.html".into()),
     )
-    .title("FalconDM v3.2.0")
+    .title("FalconDM v3.3.0")
     .inner_size(1180.0, 740.0)
     .min_inner_size(960.0, 620.0)
     .decorations(false)
@@ -514,7 +514,7 @@ pub fn run() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("FalconDM v3.2.0 — Spatial Glass")
+                .tooltip("FalconDM v3.3.0 — Spatial Glass")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => open_main_window(app),
                     "settings" => {
@@ -611,7 +611,7 @@ pub fn run() {
             window_close,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building FalconDM v3.2.0")
+        .expect("error while building FalconDM v3.3.0")
         .run(|app_handle, event| {
             match event {
                 tauri::RunEvent::ExitRequested { api, code, .. } => {

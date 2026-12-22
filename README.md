@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/logo.png" alt="FalconDM Logo" width="148"/>
-  <h1>FalconDM v3.2.0 — Spatial Glass</h1>
+  <h1>FalconDM v3.3.0 — Spatial Glass</h1>
   <p><strong>Free, Open-Source Multi-Threaded Download Accelerator &amp; Universal Media Grabber</strong></p>
   <p>
     Built with native <strong>Rust (<code>tokio</code> + <code>reqwest</code>)</strong> and <strong>Tauri v2</strong> — combining a zero-copy 32-stream HTTP engine, an Antigravity Spatial Glass UI, Aria2 JSON-RPC (<code>:6800</code>), 1,000+ site media extraction, and zero-setup Windows portability.
@@ -41,8 +41,16 @@
 ---
 
 <div align="center">
-  <img src="assets/ui_preview.png" alt="FalconDM v3.2.0 Spatial Glass Dashboard" width="92%"/>
+  <img src="assets/ui_preview.png" alt="FalconDM v3.3.0 Spatial Glass Dashboard" width="92%"/>
 </div>
+
+---
+
+## 🆕 What's New in v3.3.0
+
+- **Media download fix for Windows:** Videos with special characters in the title (like Facebook's `·`) no longer fail with `ERROR: unable to open for writing: [Errno 22] Invalid argument`.
+- **Correct international filenames:** Bangla, Hindi, Arabic, CJK, and other non-Latin titles are saved and displayed with their real names and file sizes. They no longer show up as blank `"   .mp4"` files.
+- **Dedicated Settings access:** Open Settings from the bottom-left sidebar button, the labeled **Settings** toolbar button, `Ctrl+,`, or **Settings...** in the System Tray menu.
 
 ---
 
@@ -50,19 +58,19 @@
 
 | Package | Supported Platforms | Download |
 |---|---|---|
-| **Windows Setup Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.2.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Windows Portable ZIP** *(USB / No Install)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Portable-v3.2.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Chromium Browser Extension** | Chrome, Brave, Edge, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.2.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
-| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.2.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Windows Setup Installer** *(Recommended)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Setup-v3.3.0.exe`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Windows Portable ZIP** *(USB / No Install)* | Windows 10 / 11 (64-bit) | [**`FalconDM-Portable-v3.3.0-x64.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Chromium Browser Extension** | Chrome, Brave, Edge, Opera, Vivaldi, Arc | [**`FalconDM-Chrome-WebStore-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
+| **Firefox Add-on** | Mozilla Firefox | [**`FalconDM-Firefox-AMO-v3.3.0.zip`**](https://github.com/rakib015/FalconDM/releases/latest) |
 | **Build from Source** | Windows 10 / 11 (Rust + Node.js / pnpm) | `git clone https://github.com/rakib015/FalconDM.git` |
 
-> **Works Out-of-the-Box on Any Windows 10 / 11 PC:** `FalconDM-Setup-v3.2.0.exe` (and the Portable ZIP) bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, **and `aria2c.exe` right out of the box** (with automatic self-heal + **Repair** if antivirus removes a binary), silently installs Microsoft Edge WebView2 Runtime if missing on older Windows 10 systems, and uses a **Zero-WebView2-in-Tray** architecture + on-demand BitTorrent sidecar (~16 MB idle RAM) so it runs smoothly even on low-RAM machines.
+> **Works Out-of-the-Box on Any Windows 10 / 11 PC:** `FalconDM-Setup-v3.3.0.exe` (and the Portable ZIP) bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, **and `aria2c.exe` right out of the box** (with automatic self-heal + **Repair** if antivirus removes a binary), silently installs Microsoft Edge WebView2 Runtime if missing on older Windows 10 systems, and uses a **Zero-WebView2-in-Tray** architecture + on-demand BitTorrent sidecar (~16 MB idle RAM) so it runs smoothly even on low-RAM machines.
 
 ---
 
 ## ⚡ Quick Start
 
-1. **Install FalconDM:** Run [`FalconDM-Setup-v3.2.0.exe`](https://github.com/rakib015/FalconDM/releases/latest) (or unzip `FalconDM-Portable-v3.2.0-x64.zip`) — FalconDM launches cleanly in the System Tray (~16 MB RAM, zero background browser overhead) and registers browser native messaging + optional `magnet:` / `.torrent` Windows associations automatically.
+1. **Install FalconDM:** Run [`FalconDM-Setup-v3.3.0.exe`](https://github.com/rakib015/FalconDM/releases/latest) (or unzip `FalconDM-Portable-v3.3.0-x64.zip`) — FalconDM launches cleanly in the System Tray (~16 MB RAM, zero background browser overhead) and registers browser native messaging + optional `magnet:` / `.torrent` Windows associations automatically.
 2. **Connect Your Browser (1-Time):**
    - Run **`install_extension.bat`** from the install folder (auto-detects **Brave / Chrome / Edge**, copies the extension path, and opens the extensions page).
    - Turn **Developer mode** **ON** *(keep it ON so the browser retains unpacked extensions after restarting)*, click **Load unpacked**, press **Ctrl + V**, and hit **Enter**.
@@ -72,7 +80,7 @@
 
 ## 📊 Why FalconDM
 
-| Capability | Internet Download Manager (IDM) | FalconDM v3.2.0 |
+| Capability | Internet Download Manager (IDM) | FalconDM v3.3.0 |
 |---|---|---|
 | **License & Price** | $24.95 Paid Trialware | **100% Free & Open Source** |
 | **Core Engine** | Legacy C++ (Windows-only) | **Native Rust (`tokio` + `reqwest`) + Tauri v2** |
@@ -187,7 +195,7 @@ flowchart LR
 ### Prerequisites
 - **Rust** (`stable`, `x86_64-pc-windows-gnu` or `msvc`)
 - **Node.js 20+** & **pnpm**
-- **Inno Setup 6** *(optional, for compiling `FalconDM-Setup-v3.2.0.exe`)*
+- **Inno Setup 6** *(optional, for compiling `FalconDM-Setup-v3.3.0.exe`)*
 
 ### Build & Test
 
@@ -236,7 +244,7 @@ Chromium browsers only keep unpacked extensions across restarts when **Developer
 <details>
 <summary><strong>Does FalconDM work on a clean Windows PC without Python, yt-dlp, or FFmpeg?</strong></summary>
 
-Yes. `FalconDM-Setup-v3.2.0.exe` bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, and `aria2c.exe` right out of the box (and automatically self-heals or repairs all three into `%LOCALAPPDATA%\FalconDM\bin\` if missing or blocked by antivirus), plus installs Microsoft Edge WebView2 Runtime if absent on older Windows 10 PCs.
+Yes. `FalconDM-Setup-v3.3.0.exe` bundles `WebView2Loader.dll`, standalone `yt-dlp.exe`, `ffmpeg.exe`, and `aria2c.exe` right out of the box (and automatically self-heals or repairs all three into `%LOCALAPPDATA%\FalconDM\bin\` if missing or blocked by antivirus), plus installs Microsoft Edge WebView2 Runtime if absent on older Windows 10 PCs.
 </details>
 
 <details>
